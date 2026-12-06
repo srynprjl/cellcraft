@@ -54,6 +54,10 @@ pub struct Prefs {
     pub editor_font_size: f32,
     /// Autosave interval in seconds; `0` disables autosave.
     pub autosave_seconds: f32,
+    /// Seconds a running cell may go without kernel activity before it is flagged as stalled;
+    /// `0` turns the warning off. Silent cells legitimately run for minutes, so the default is
+    /// generous.
+    pub stall_seconds: f32,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
     /// Directory shown first in the file browser.
@@ -69,6 +73,7 @@ impl Default for Prefs {
             theme: ThemeChoice::default(),
             editor_font_size: 13.0,
             autosave_seconds: 15.0,
+            stall_seconds: 300.0,
             sidebar_visible: true,
             sidebar_width: 260.0,
             last_directory: None,
@@ -87,6 +92,13 @@ impl Prefs {
     pub fn autosave_interval(&self) -> Option<std::time::Duration> {
         (self.autosave_seconds > 0.5)
             .then(|| std::time::Duration::from_secs_f32(self.autosave_seconds))
+    }
+
+    /// How long a running cell may stay silent before it is shown as stalled; `None` when the
+    /// warning is turned off.
+    pub fn stall_timeout(&self) -> Option<std::time::Duration> {
+        (self.stall_seconds > 0.0)
+            .then(|| std::time::Duration::from_secs_f32(self.stall_seconds))
     }
 
     /// Remember an opened/saved file: newest first, deduplicated, bounded.
@@ -134,6 +146,19 @@ mod tests {
         assert!(prefs.autosave_interval().is_some());
         prefs.autosave_seconds = 0.0;
         assert!(prefs.autosave_interval().is_none());
+    }
+
+    #[test]
+    fn stall_timeout_has_a_generous_default_and_can_be_turned_off() {
+        let mut prefs = Prefs::default();
+        assert_eq!(
+            prefs.stall_timeout(),
+            Some(std::time::Duration::from_secs(300))
+        );
+        prefs.stall_seconds = 45.0;
+        assert_eq!(prefs.stall_timeout(), Some(std::time::Duration::from_secs(45)));
+        prefs.stall_seconds = 0.0;
+        assert_eq!(prefs.stall_timeout(), None);
     }
 
     #[test]

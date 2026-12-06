@@ -50,6 +50,7 @@ pub enum Action {
     InstallKernel,
     RefreshKernels,
     // View / navigation
+    Preferences,
     ToggleSidebar,
     CycleTheme,
     EnterEditMode,
@@ -279,6 +280,13 @@ fn standard_commands() -> Vec<Command> {
             A::ToggleSidebar,
         ),
         command("view.theme", "Cycle Theme", "Ctrl+T", S::View, A::CycleTheme),
+        command(
+            "view.preferences",
+            "Preferences…",
+            "Ctrl+,",
+            S::View,
+            A::Preferences,
+        ),
         command(
             "view.refresh_files",
             "Refresh File Browser",

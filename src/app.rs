@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use egui::{Context, ViewportCommand};
+use egui::{Context, RichText, ViewportCommand};
 
 use crate::config::Prefs;
 use crate::core::cell::{Cell, CellId, CellKind};
@@ -28,9 +28,6 @@ use crate::ui::theme::Tokens;
 
 const KERNEL_START_HINT: &str =
     "No kernel is available. Install one with Kernel → Install Python Kernel.";
-
-/// How long a running cell may go without any kernel activity before it is shown as stalled.
-const CELL_STALL_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 enum DialogPurpose {
@@ -148,6 +145,9 @@ pub struct App {
     status: String,
     error: Option<String>,
     about: bool,
+    preferences: bool,
+    /// Last positive stall timeout, so re-enabling the warning does not jump to an arbitrary value.
+    stall_backup: f32,
     close_prompt: bool,
     close_confirm: Option<usize>,
     /// Notebook id (not tab index) waiting to be closed as soon as its save succeeds.
@@ -181,6 +181,12 @@ impl App {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        // Remember a usable timeout even when the warning starts out switched off.
+        let stall_backup = if prefs.stall_seconds > 0.0 {
+            prefs.stall_seconds
+        } else {
+            300.0
+        };
 
         let mut app = Self {
             prefs,
@@ -209,6 +215,8 @@ impl App {
             status: "Ready".to_owned(),
             error: None,
             about: false,
+            preferences: false,
+            stall_backup,
             close_prompt: false,
             close_confirm: None,
             close_after_save: None,
@@ -1053,6 +1061,7 @@ impl App {
             }
             A::RefreshFiles => self.browser.refresh(),
             A::About => self.about = true,
+            A::Preferences => self.preferences = true,
         }
     }
 
@@ -1240,9 +1249,15 @@ impl App {
     /// flowing perfectly while one cell's reply never arrives, so this is a separate signal from
     /// the kernel-health warning.
     fn check_stalled_cells(&mut self, ctx: &Context) {
+        let Some(timeout) = self.prefs.stall_timeout() else {
+            for session in &mut self.sessions {
+                session.stalled.clear();
+            }
+            return;
+        };
         let mut waiting = false;
         for session in &mut self.sessions {
-            session.detect_stalls(CELL_STALL_AFTER);
+            session.detect_stalls(timeout);
             // A quiet kernel sends no events to wake the UI, so keep ticking until every running
             // cell has either finished or been flagged.
             if session.stalled.len() < session.running.len() {
@@ -1279,6 +1294,60 @@ impl App {
         }
     }
 
+    /// Settings that would otherwise need a hand-edited `config.toml`.
+    fn preferences_dialog(&mut self, ctx: &Context) {
+        let tokens = self.tokens;
+        let backup = self.stall_backup;
+        let mut open = true;
+        let mut closed = false;
+        // Edited on a copy so a half-finished drag never lands in the saved preferences.
+        let seconds = self.prefs.stall_seconds;
+        let mut enabled = seconds > 0.0;
+        let mut shown = if seconds > 0.0 { seconds } else { backup };
+
+        egui::Window::new("Preferences")
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(430.0);
+                ui.label(RichText::new("Stalled cells").strong());
+                if ui
+                    .checkbox(&mut enabled, "Warn when a running cell stops responding")
+                    .changed()
+                {
+                    shown = if enabled { backup.max(30.0) } else { 0.0 };
+                }
+                ui.add_enabled(
+                    enabled,
+                    egui::Slider::new(&mut shown, 30.0..=1800.0)
+                        .suffix(" s")
+                        .text("after"),
+                );
+                ui.label(
+                    RichText::new(
+                        "A cell that shows no activity for this long is marked stalled and can be \
+                         cancelled. Turn this off for cells that legitimately run silently for \
+                         minutes.",
+                    )
+                    .size(11.0)
+                    .color(tokens.text_dim),
+                );
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    closed = true;
+                }
+            });
+
+        let seconds = if enabled { shown } else { 0.0 };
+        if seconds > 0.0 {
+            self.stall_backup = seconds;
+        }
+        self.prefs.stall_seconds = seconds;
+        self.preferences = open && !closed;
+    }
+
     fn modals(&mut self, ctx: &Context) {
         if self.about {
             egui::Window::new("About CellCraft")
@@ -1296,6 +1365,10 @@ impl App {
                         self.about = false;
                     }
                 });
+        }
+
+        if self.preferences {
+            self.preferences_dialog(ctx);
         }
 
         if let Some(message) = self.error.clone() {

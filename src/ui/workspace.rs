@@ -104,6 +104,25 @@ pub fn stall_note(misses: u32) -> Option<String> {
     })
 }
 
+/// Status-bar note for a cell whose reply never arrived, named by position so it can be found even
+/// when it is scrolled out of view. Returns the cell to cancel with the text to show.
+pub fn stalled_cell_note(session: &NotebookSession) -> Option<(CellId, String)> {
+    let mut stalled: Vec<CellId> = session.stalled.iter().copied().collect();
+    stalled.sort_unstable();
+    let first = *stalled.first()?;
+    let label = match session.notebook.index_of(first) {
+        Some(index) => format!("Cell {}", index + 1),
+        None => "A cell".to_owned(),
+    };
+    let extra = stalled.len() - 1;
+    let note = if extra == 0 {
+        format!("{label} not responding")
+    } else {
+        format!("{label} (+{extra} more) not responding")
+    };
+    Some((first, note))
+}
+
 pub fn tab_bar(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -295,6 +314,9 @@ pub fn shortcut(
     if shortcut(Modifiers::COMMAND, Key::T) {
         actions.push(Action::CycleTheme);
     }
+    if shortcut(Modifiers::COMMAND, Key::Comma) {
+        actions.push(Action::Preferences);
+    }
     if shortcut(Modifiers::COMMAND, Key::Period) {
         actions.push(Action::InterruptKernel);
     }
@@ -399,6 +421,18 @@ pub fn status_bar(
                 };
                 ui.label(RichText::new(mode).size(11.5).color(tokens.text_dim));
                 ui.separator();
+                if let Some((id, note)) = stalled_cell_note(session) {
+                    // The cell's own notice only helps when it is on screen; this one always is.
+                    ui.label(RichText::new(note).size(11.5).color(tokens.error));
+                    if ui
+                        .add(egui::Button::new(RichText::new("Cancel cell").size(11.0)).small())
+                        .on_hover_text("Stop waiting for this cell and ask the kernel to interrupt it")
+                        .clicked()
+                    {
+                        actions.push(Action::CancelStalledCell(id));
+                    }
+                    ui.separator();
+                }
                 if session.heartbeat_misses > 0 {
                     // The warning is the moment the kernel is worth acting on, so the controls to
                     // interrupt or replace it sit next to it instead of behind the Kernel menu.
@@ -471,6 +505,25 @@ pub fn welcome(ui: &mut Ui, tokens: &Tokens) -> Vec<Action> {
 mod tests {
     use super::*;
     use crate::core::notebook::Notebook;
+
+    #[test]
+    fn a_scrolled_away_stalled_cell_is_named_in_the_status_bar() {
+        let mut notebook = Notebook::new(2);
+        notebook.cells_mut().clear();
+        let first = notebook.insert(crate::core::cell::CellKind::Code, 0);
+        let second = notebook.insert(crate::core::cell::CellKind::Code, 1);
+        let mut session = NotebookSession::new(notebook);
+        assert_eq!(stalled_cell_note(&session), None);
+
+        session.stalled.insert(first);
+        let (id, note) = stalled_cell_note(&session).expect("a stalled cell is reported");
+        assert_eq!(id, first);
+        assert_eq!(note, "Cell 1 not responding");
+
+        session.stalled.insert(second);
+        let (_, note) = stalled_cell_note(&session).expect("stalled cells are reported");
+        assert_eq!(note, "Cell 1 (+1 more) not responding");
+    }
 
     #[test]
     fn a_stalled_kernel_is_visible_on_the_tab_and_in_the_status_bar() {
