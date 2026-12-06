@@ -19,7 +19,7 @@ use crate::core::session::{KernelId, KernelState, NotebookSession};
 use crate::extensions::{Action, CommandRegistry};
 use crate::kernel::discovery::{self, Discovery, KernelSpec};
 use crate::kernel::install::{self, InstallEvent};
-use crate::kernel::{KernelEvent, KernelManager};
+use crate::kernel::{HEARTBEAT_MISS_LIMIT, KernelEvent, KernelManager};
 use crate::storage::autosave::{self, SaveOutcome, Saver};
 use crate::storage::ipynb;
 use crate::ui;
@@ -629,6 +629,7 @@ impl App {
         };
         session.kernel = None;
         session.kernel_state = KernelState::Dead(detail.to_owned());
+        session.heartbeat_misses = 0;
         let interrupted = session.exec.active();
         for id in &interrupted {
             session.exec.set(*id, ExecState::Error);
@@ -685,6 +686,7 @@ impl App {
             session.exec.forget(cell.id);
         }
         session.queue.clear();
+        session.heartbeat_misses = 0;
         session.kernel_state = KernelState::NotStarted;
         self.status = "Kernel stopped; it will restart on the next run".to_owned();
     }
@@ -700,6 +702,7 @@ impl App {
                 if let Some(tab) = self.tab_of_kernel(kernel) {
                     if let Some(session) = self.sessions.get_mut(tab) {
                         session.kernel_state = KernelState::Idle;
+                        session.heartbeat_misses = 0;
                     }
                     self.status = format!("Kernel ready (pid {pid}, {language})");
                     self.pump(tab);
@@ -717,6 +720,20 @@ impl App {
                     if !busy {
                         self.pump(tab);
                     }
+                }
+            }
+            KernelEvent::Heartbeat { kernel, misses } => {
+                if let Some(tab) = self.tab_of_kernel(kernel) {
+                    if let Some(session) = self.sessions.get_mut(tab) {
+                        session.heartbeat_misses = misses;
+                    }
+                    self.status = if misses == 0 {
+                        "Kernel responding again".to_owned()
+                    } else {
+                        format!(
+                            "Kernel not responding ({misses} of {HEARTBEAT_MISS_LIMIT} heartbeats missed)"
+                        )
+                    };
                 }
             }
             KernelEvent::ExecCount { kernel, cell, count } => {

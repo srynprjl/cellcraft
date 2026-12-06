@@ -134,3 +134,57 @@ fn kernel_runs_code_and_reports_errors() {
 
     manager.shutdown(kernel);
 }
+
+/// A kernel that stops answering heartbeats while its process is still alive must be reported as
+/// lost (and killed) after repeated misses, not on the first one.
+#[test]
+fn a_silent_but_running_kernel_is_reported_as_lost() {
+    let Some(spec) = managed_kernel() else {
+        eprintln!("skipping: no managed Python kernel (use Kernel -> Install Python Kernel)");
+        return;
+    };
+
+    let manager = KernelManager::new(|| {});
+    let kernel = KernelId(901);
+    manager.launch(kernel, &spec, Some(std::env::temp_dir()));
+
+    let mut started = false;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline && !started {
+        for event in manager.poll() {
+            if matches!(event, KernelEvent::Started { kernel: id, .. } if id == kernel) {
+                started = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(started, "the kernel did not start");
+
+    // Freeze every thread of the kernel, heartbeat thread included, without letting it exit:
+    // the execute call never returns, so only the heartbeat can notice the kernel is gone.
+    let frozen_cell: CellId = 1;
+    manager.execute(
+        kernel,
+        frozen_cell,
+        "import os, signal\nos.kill(os.getpid(), signal.SIGSTOP)",
+    );
+
+    let mut detail = None;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && detail.is_none() {
+        for event in manager.poll() {
+            if let KernelEvent::Exited { detail: reported, .. } = event {
+                detail = Some(reported);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let detail = detail.expect("the supervisor never reported the frozen kernel as lost");
+    assert!(
+        detail.contains("heartbeat"),
+        "the kernel was not reported through the heartbeat path: {detail}"
+    );
+
+    manager.shutdown(kernel);
+}

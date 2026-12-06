@@ -14,6 +14,7 @@ use egui_commonmark::CommonMarkCache;
 use crate::core::cell::CellId;
 use crate::core::session::{EditMode, NotebookSession};
 use crate::extensions::{Action, CommandRegistry, Section};
+use crate::kernel::HEARTBEAT_MISS_LIMIT;
 
 use super::cell::{self, CellParams};
 use super::theme::Tokens;
@@ -83,6 +84,26 @@ pub fn menu_bar(
     actions
 }
 
+/// Tab caption: the file name, a dot for unsaved edits, and a warning when the kernel attached to
+/// this notebook has stopped answering heartbeats (but has not been given up on yet).
+pub fn tab_label(session: &NotebookSession) -> String {
+    let mut label = session.title();
+    if session.is_dirty() {
+        label.push_str(" •");
+    }
+    if session.heartbeat_misses > 0 {
+        label.push_str(" ⚠");
+    }
+    label
+}
+
+/// Status-bar note shown while a kernel is missing heartbeats but is still being tolerated.
+pub fn stall_note(misses: u32) -> Option<String> {
+    (misses > 0).then(|| {
+        format!("Kernel not responding ({misses}/{HEARTBEAT_MISS_LIMIT})")
+    })
+}
+
 pub fn tab_bar(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -92,10 +113,7 @@ pub fn tab_bar(
     let mut result = TabAction::None;
     ui.horizontal(|ui| {
         for (index, session) in sessions.iter().enumerate() {
-            let mut title = session.title();
-            if session.is_dirty() {
-                title.push_str(" •");
-            }
+            let title = tab_label(session);
             let selected = index == active;
             if ui
                 .selectable_label(selected, RichText::new(title).size(12.0))
@@ -379,10 +397,18 @@ pub fn status_bar(
                 };
                 ui.label(RichText::new(mode).size(11.5).color(tokens.text_dim));
                 ui.separator();
+                if let Some(note) = stall_note(session.heartbeat_misses) {
+                    ui.label(RichText::new(note).size(11.5).color(tokens.error));
+                    ui.separator();
+                }
                 ui.label(
                     RichText::new(session.kernel_state.label())
                         .size(11.5)
-                        .color(tokens.text_dim),
+                        .color(if session.heartbeat_misses > 0 {
+                            tokens.error
+                        } else {
+                            tokens.text_dim
+                        }),
                 );
             }
         });
@@ -418,4 +444,30 @@ pub fn welcome(ui: &mut Ui, tokens: &Tokens) -> Vec<Action> {
         );
     });
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::notebook::Notebook;
+
+    #[test]
+    fn a_stalled_kernel_is_visible_on_the_tab_and_in_the_status_bar() {
+        let mut session = NotebookSession::new(Notebook::new(1));
+        assert_eq!(tab_label(&session), "Untitled.ipynb");
+        assert_eq!(stall_note(session.heartbeat_misses), None);
+
+        session.mark_edited();
+        session.heartbeat_misses = 1;
+        assert_eq!(tab_label(&session), "Untitled.ipynb • ⚠");
+        assert_eq!(
+            stall_note(session.heartbeat_misses).as_deref(),
+            Some("Kernel not responding (1/2)")
+        );
+
+        // The kernel answers again: both indicators go away.
+        session.heartbeat_misses = 0;
+        assert_eq!(tab_label(&session), "Untitled.ipynb •");
+        assert_eq!(stall_note(0), None);
+    }
 }

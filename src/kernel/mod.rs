@@ -7,4 +7,4 @@ pub mod manager;
 pub mod protocol;
 
 pub use discovery::KernelSpec;
-pub use manager::{KernelEvent, KernelManager};
+pub use manager::{HEARTBEAT_MISS_LIMIT, KernelEvent, KernelManager};

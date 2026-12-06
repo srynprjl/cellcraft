@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use zeromq::{DealerRecvHalf, DealerSendHalf, Socket, SocketRecv, SocketSend, SubSocket};
+use zeromq::{DealerRecvHalf, DealerSendHalf, DealerSocket, SocketRecv, SocketSend, SubSocket};
 
 use crate::core::cell::{CellId, Output};
 use crate::core::session::KernelId;
@@ -32,6 +32,23 @@ const START_TIMEOUT: Duration = Duration::from_secs(45);
 const KERNEL_INFO_TIMEOUT: Duration = Duration::from_secs(40);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(400);
+/// How long one heartbeat may go unanswered before it counts as a miss.
+const HEARTBEAT_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+/// Consecutive missed heartbeats tolerated before the kernel is declared lost. A busy kernel can
+/// miss one reply, and killing it would throw away the output it is still producing.
+pub const HEARTBEAT_MISS_LIMIT: u32 = 2;
+
+/// Heartbeat pacing, kept as a value so tests can run the loop on a compressed clock.
+#[derive(Debug, Clone, Copy)]
+struct HeartbeatTiming {
+    interval: Duration,
+    reply: Duration,
+}
+
+const HEARTBEAT: HeartbeatTiming = HeartbeatTiming {
+    interval: HEARTBEAT_INTERVAL,
+    reply: HEARTBEAT_REPLY_TIMEOUT,
+};
 
 /// Events delivered to the UI.
 #[derive(Debug, Clone)]
@@ -46,6 +63,12 @@ pub enum KernelEvent {
     Busy {
         kernel: KernelId,
         busy: bool,
+    },
+    /// Heartbeat health while the kernel is still being tolerated: `misses` counts the current run
+    /// of unanswered pings and returns to zero as soon as the kernel answers again.
+    Heartbeat {
+        kernel: KernelId,
+        misses: u32,
     },
     ExecCount {
         kernel: KernelId,
@@ -389,11 +412,18 @@ async fn run_kernel(
 
     tokio::spawn(shell_loop(id, shell_rx, pending.clone(), events.clone(), wake.clone()));
     tokio::spawn(iopub_loop(id, iopub, pending.clone(), events.clone(), wake.clone()));
-    tokio::spawn(heartbeat_loop(id, heartbeat, health));
+    tokio::spawn(heartbeat_loop(
+        id,
+        heartbeat,
+        HEARTBEAT,
+        events.clone(),
+        wake.clone(),
+        health,
+    ));
 
     let mut ticker = tokio::time::interval(EXIT_POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut detail = String::new();
+    let detail;
 
     loop {
         tokio::select! {
@@ -438,9 +468,6 @@ async fn run_kernel(
         let _ = child.wait().await;
     }
     cleanup(&connection_file);
-    if detail.is_empty() {
-        detail = "kernel stopped".to_owned();
-    }
     emit(KernelEvent::Exited {
         kernel: id,
         detail,
@@ -705,33 +732,62 @@ async fn iopub_loop(
     }
 }
 
-/// Ping the kernel until it stops answering. A silent heartbeat means the process is unusable
-/// even when it has not exited, so the supervisor is told to stop it and report the loss.
+/// Ping the kernel until it stops answering. Repeated misses mean the process is unusable even
+/// when it has not exited, so the supervisor is told to stop it and report the loss.
 async fn heartbeat_loop(
     id: KernelId,
-    mut heartbeat: zeromq::ReqSocket,
+    mut heartbeat: DealerSocket,
+    timing: HeartbeatTiming,
+    events: Sender<KernelEvent>,
+    wake: Wake,
     health: UnboundedSender<KernelCmd>,
 ) {
+    let mut misses = 0;
     loop {
-        tokio::time::sleep(HEARTBEAT_INTERVAL).await;
-        let ping = zeromq::ZmqMessage::from("ping");
-        if heartbeat.send(ping).await.is_err() {
-            let _ = health.send(KernelCmd::Unhealthy(
-                "the kernel stopped answering heartbeats".to_owned(),
-            ));
-            return;
+        tokio::time::sleep(timing.interval).await;
+        match heartbeat_ping(&mut heartbeat, timing.reply).await {
+            Ok(()) => {
+                if misses > 0 {
+                    misses = 0;
+                    // Tell the UI the kernel is answering again, so the warning goes away.
+                    emit_event(&events, &wake, KernelEvent::Heartbeat {
+                        kernel: id,
+                        misses: 0,
+                    });
+                }
+            }
+            Err(reason) => {
+                misses += 1;
+                tracing::warn!("[{id}] {reason} (miss {misses} of {HEARTBEAT_MISS_LIMIT})");
+                emit_event(&events, &wake, KernelEvent::Heartbeat {
+                    kernel: id,
+                    misses,
+                });
+                if misses >= HEARTBEAT_MISS_LIMIT {
+                    let _ = health.send(KernelCmd::Unhealthy(reason));
+                    return;
+                }
+            }
         }
-        // A REQ socket cannot send again before its reply arrives, so a timeout ends the loop.
-        if tokio::time::timeout(Duration::from_secs(4), heartbeat.recv())
-            .await
-            .is_err()
-        {
-            tracing::warn!("[{id}] heartbeat timed out");
-            let _ = health.send(KernelCmd::Unhealthy(
-                "the kernel heartbeat timed out".to_owned(),
-            ));
-            return;
-        }
+    }
+}
+
+/// One ping/reply round trip. Any transport error or silence counts as a miss.
+async fn heartbeat_ping(
+    heartbeat: &mut DealerSocket,
+    reply_timeout: Duration,
+) -> Result<(), String> {
+    // A dealer must supply the empty delimiter frame that a REQ socket would add, so the kernel's
+    // REP socket can route the reply back to us.
+    let mut ping = zeromq::ZmqMessage::from("ping");
+    ping.push_front(bytes::Bytes::new());
+    if heartbeat.send(ping).await.is_err() {
+        return Err("the kernel stopped answering heartbeats".to_owned());
+    }
+    match tokio::time::timeout(reply_timeout, heartbeat.recv()).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(format!("the kernel heartbeat failed: {error}")),
+        Err(_) => Err("the kernel heartbeat timed out".to_owned()),
     }
 }
 
@@ -790,6 +846,7 @@ fn text_of(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeromq::{RouterSocket, Socket};
 
     #[test]
     fn text_payloads_accept_strings_and_line_arrays() {
@@ -811,5 +868,116 @@ mod tests {
     fn empty_code_is_not_sent_to_the_kernel() {
         // Guards the deliberate no-op so blank cells do not consume execution counts.
         assert!("   \n".trim().is_empty());
+    }
+
+    /// Stand-in for the kernel's heartbeat socket: a ROUTER that echoes pings, except those the
+    /// test chooses to leave unanswered. Echoing the envelope back works because ROUTER routes on
+    /// the identity frame, so the client sees its own ping returned.
+    async fn heartbeat_server(
+        port: u16,
+        answer: impl Fn(u32) -> bool + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let mut router = RouterSocket::new();
+        router
+            .bind(&format!("tcp://127.0.0.1:{port}"))
+            .await
+            .expect("bind the test heartbeat socket");
+        tokio::spawn(async move {
+            let mut seen = 0;
+            while let Ok(message) = router.recv().await {
+                seen += 1;
+                if answer(seen) {
+                    let _ = router.send(message).await;
+                }
+            }
+        })
+    }
+
+    async fn heartbeat_client(port: u16) -> DealerSocket {
+        let endpoint = format!("tcp://127.0.0.1:{port}");
+        let mut heartbeat = DealerSocket::new();
+        heartbeat.connect(&endpoint).await.expect("connect heartbeat");
+        heartbeat
+    }
+
+    fn fast_heartbeat() -> HeartbeatTiming {
+        HeartbeatTiming {
+            interval: Duration::from_millis(40),
+            reply: Duration::from_millis(60),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_missed_heartbeat_does_not_report_a_loss() {
+        let port = connection::allocate_ports().unwrap().hb;
+        // The second ping goes unanswered; every later one is answered normally.
+        let server = heartbeat_server(port, |seen| seen != 2).await;
+        let heartbeat = heartbeat_client(port).await;
+        let (health, mut reports) = unbounded_channel();
+        let (events, _event_rx) = std::sync::mpsc::channel();
+        let wake: Wake = Arc::new(|| {});
+        let pinging = tokio::spawn(heartbeat_loop(
+            KernelId(1),
+            heartbeat,
+            fast_heartbeat(),
+            events,
+            wake,
+            health,
+        ));
+
+        // Several cycles: enough time for the miss, a reconnect and a healthy ping.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(command) = reports.try_recv() {
+                let reason = match command {
+                    KernelCmd::Unhealthy(reason) => reason,
+                    _ => "unexpected command".to_owned(),
+                };
+                panic!("a single missed heartbeat was reported as a loss: {reason}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        pinging.abort();
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_missed_heartbeats_report_the_kernel_as_lost() {
+        let port = connection::allocate_ports().unwrap().hb;
+        // Answer the first ping, then go silent: two consecutive misses must follow.
+        let server = heartbeat_server(port, |seen| seen == 1).await;
+        let heartbeat = heartbeat_client(port).await;
+        let (health, mut reports) = unbounded_channel();
+        let (events, _event_rx) = std::sync::mpsc::channel();
+        let wake: Wake = Arc::new(|| {});
+        let pinging = tokio::spawn(heartbeat_loop(
+            KernelId(2),
+            heartbeat,
+            fast_heartbeat(),
+            events,
+            wake,
+            health,
+        ));
+
+        let command = tokio::time::timeout(Duration::from_secs(3), reports.recv())
+            .await
+            .expect("the supervisor was never told the heartbeat stopped")
+            .expect("the health channel closed");
+        let reason = match command {
+            KernelCmd::Unhealthy(reason) => reason,
+            _ => panic!("the heartbeat loop reported something other than a loss"),
+        };
+        assert_eq!(reason, "the kernel heartbeat timed out");
+
+        // Reporting is terminal: the loop ends and drops the channel instead of reporting again.
+        match tokio::time::timeout(Duration::from_millis(200), reports.recv()).await {
+            Ok(None) => {}
+            Ok(Some(_)) => panic!("the heartbeat loop reported the loss twice"),
+            Err(_) => panic!("the heartbeat loop kept running after declaring the kernel lost"),
+        }
+
+        pinging.abort();
+        server.abort();
     }
 }

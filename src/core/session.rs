@@ -58,6 +58,8 @@ pub struct NotebookSession {
     pub notebook: Notebook,
     pub kernel: Option<KernelId>,
     pub kernel_state: KernelState,
+    /// Consecutive unanswered heartbeats; non-zero means the kernel may be hung.
+    pub heartbeat_misses: u32,
     /// Kernelspec used for this session, for restart and for `metadata.kernelspec`.
     pub spec_name: Option<String>,
     pub exec: ExecutionTracker,
@@ -80,6 +82,7 @@ impl NotebookSession {
             notebook,
             kernel: None,
             kernel_state: KernelState::NotStarted,
+            heartbeat_misses: 0,
             spec_name: None,
             exec: ExecutionTracker::default(),
             queue: RunQueue::default(),
@@ -178,6 +181,7 @@ impl NotebookSession {
         self.exec.clear();
         self.queue.clear();
         self.kernel_state = KernelState::NotStarted;
+        self.heartbeat_misses = 0;
         self.kernel = None;
     }
 }

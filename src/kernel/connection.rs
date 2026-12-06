@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
-use zeromq::{DealerSocket, ReqSocket, Socket, SubSocket};
+use zeromq::{DealerSocket, Socket, SubSocket};
 
 /// The five ports a Jupyter kernel needs.
 #[derive(Debug, Clone, Copy)]
@@ -104,7 +104,9 @@ pub struct KernelSockets {
     pub shell: DealerSocket,
     pub iopub: SubSocket,
     pub control: DealerSocket,
-    pub heartbeat: ReqSocket,
+    /// A dealer, not the REQ socket Jupyter clients use: a REQ socket cannot send again until the
+    /// previous reply arrives, so one missed heartbeat would make every later probe fail.
+    pub heartbeat: DealerSocket,
 }
 
 impl KernelSockets {
@@ -119,7 +121,7 @@ impl KernelSockets {
         let mut control = DealerSocket::new();
         control.connect(&info.endpoint(info.control_port)).await?;
 
-        let mut heartbeat = ReqSocket::new();
+        let mut heartbeat = DealerSocket::new();
         heartbeat.connect(&info.endpoint(info.hb_port)).await?;
 
         Ok(Self {
