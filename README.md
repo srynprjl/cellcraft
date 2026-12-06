@@ -1,0 +1,132 @@
+# CellCraft
+
+A native, Jupyter-compatible notebook application for the desktop, written in Rust with
+egui/eframe and the craft-libs UI ecosystem.
+
+CellCraft talks to real Jupyter kernels over the ZeroMQ messaging protocol and reads/writes
+standard `.ipynb` files, so notebooks stay usable in JupyterLab, VS Code and nbconvert — and
+those tools' files open unchanged here.
+
+> Status: early (0.1.0). Built, tested and used on Linux. The Windows and macOS code paths exist
+> but have not been exercised on those platforms yet.
+
+## Features
+
+- **Cells** — code, markdown and raw cells with syntax highlighting, rich markdown rendering,
+  execution counts, collapsed outputs and per-cell run/move/delete controls.
+- **Kernels** — discovers all installed kernelspecs (including conda/pyenv environments), starts
+  them on demand, and runs execution off the UI thread. Interrupt, restart and shut down from the
+  toolbar or Kernel menu. If no Python kernel is present, **Kernel → Install Python Kernel**
+  creates a private virtualenv with `ipykernel` under CellCraft's data directory.
+- **Outputs** — stdout/stderr, execution results, tracebacks, `image/png` and `image/jpeg`,
+  `text/plain`, JSON and rendered `text/markdown`. HTML-rich outputs fall back to their
+  `text/plain` representation and say so.
+- **Faithful `.ipynb`** — nbformat 4.5 output (v3 notebooks can be read), cell ids preserved,
+  attachments and unknown cell/output/notebook keys kept verbatim, atomic saves, autosave,
+  save-as, and dirty-state protection when closing tabs or quitting.
+- **Notebook tabs** — several notebooks at once, each with its own kernel, plus recent files and
+  a sidebar file browser.
+- **Light and dark themes** following the desktop preference, with a Material 3 palette.
+
+## Requirements
+
+- Rust 1.95 or newer.
+- A Jupyter kernel to execute code: any Python with `ipykernel`, or use the built-in installer.
+  Reading, editing and saving notebooks works without a kernel.
+
+## Build and run
+
+```bash
+cargo run --release
+```
+
+To open a notebook directly:
+
+```bash
+cargo run --release -- path/to/notebook.ipynb
+```
+
+## Keyboard shortcuts
+
+Editing works in two modes, as in Jupyter: **command mode** (cell selected, keys control cells)
+and **edit mode** (typing in a cell). Click a cell to select it, press `Enter` or double-click to
+edit it, `Esc` to return to command mode.
+
+| Command | Shortcut |
+| --- | --- |
+| Run cell, select below | `Shift+Enter` |
+| Run cell, stay | `Ctrl+Enter` |
+| Run cell, insert below | `Alt+Enter` |
+| Run all cells | `Ctrl+Shift+Enter` |
+| Insert cell above / below | `A` / `B` |
+| Delete cell | `D` `D` |
+| Change to code / markdown / raw | `Y` / `M` / `R` |
+| Undo cell deletion | `Z` |
+| Copy / cut / paste cell | `C` / `X` / `V` |
+| Move selection up / down | `K` / `J` |
+| Collapse or expand outputs | `O` |
+| Interrupt kernel | `Ctrl+.` |
+| Save / Save As | `Ctrl+S` / `Ctrl+Shift+S` |
+| New / open / close notebook | `Ctrl+N` / `Ctrl+O` / `Ctrl+W` |
+| Toggle sidebar / cycle theme | `Ctrl+B` / `Ctrl+T` |
+
+## Configuration
+
+Preferences (theme, editor font size, autosave interval, sidebar width, recent files, default
+kernel) are stored as `config.toml` in the platform config directory, via `craft-settings`
+(`~/.config/cellcraft/config.toml` on Linux). Set `CELLCRAFT_LOG` to change log verbosity.
+
+## Notebook compatibility
+
+CellCraft writes nbformat 4.5. On load it preserves everything it does not model, including cell
+ids, attachments, cell and notebook metadata, unknown output types and unknown top-level keys.
+Unknown mime types are kept but shown as a note rather than rendered.
+
+Known limitations:
+
+- `input()` is not supported (the kernel is asked not to allow stdin); a cell that calls it
+  raises an error instead of prompting.
+- HTML and LaTeX are not rendered: HTML outputs fall back to `text/plain`, and LaTeX in markdown
+  is shown as its source.
+- "Restart kernel" stops the kernel; a fresh one starts on the next run.
+- Kernels run locally; remote kernels are not supported.
+
+## Project layout
+
+```
+src/main.rs        process start-up and the eframe window
+src/app.rs         application shell: state, actions, dialogs, kernel events
+src/ui/            immediate-mode views (cells, editor, outputs, toolbar, sidebar, theme)
+src/core/          document model: notebook, cells, execution state, sessions
+src/storage/       .ipynb codec, atomic writes, background saver
+src/kernel/        discovery, install, process supervision, Jupyter wire protocol
+src/config/        persisted preferences
+src/extensions/    command registry shared by menus, toolbar and shortcuts
+src/utils/         ANSI stripping, text truncation, timestamps, tracing setup
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layering and communication rules, and
+[docs/PLAN.md](docs/PLAN.md) for dependency justification and the phased plan.
+
+## Tests
+
+```bash
+cargo test
+```
+
+This runs the unit tests plus an end-to-end kernel test that launches the managed `ipykernel`
+and executes real code (it skips when no managed kernel is installed).
+
+`tests/jupyter_roundtrip.rs` checks `.ipynb` fidelity against Jupyter itself: CellCraft saves,
+nbformat and a real JupyterLab server read and save the notebook, and CellCraft must reload it
+without metadata or output drift. Point `JUPYTER_PYTHON` at an interpreter with `nbformat` and
+`jupyterlab` to run it:
+
+```bash
+JUPYTER_PYTHON=/path/to/venv/bin/python cargo test --test jupyter_roundtrip
+```
+
+## License
+
+Licensed under 
+- MIT license ([LICENSE](LICENSE))

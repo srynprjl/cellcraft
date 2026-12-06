@@ -1,0 +1,64 @@
+[package]
+name = "cellcraft"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "CellCraft - a native, Jupyter-compatible notebook application for the desktop"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# GUI: eframe 0.36 is the egui version craft-ui 1.4.7 is built against.
+# glow (OpenGL) keeps the dependency tree and build time far below wgpu's.
+eframe = { version = "0.36", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+    "accesskit",
+    "links",
+] }
+egui = "0.36"
+egui_extras = { version = "0.36", features = ["svg", "image", "syntect"] }
+egui_commonmark = { version = "0.25", default-features = false, features = [
+    "pulldown_cmark",
+    "load-images",
+    "svg",
+] }
+
+# craft-libs ecosystem
+craft-ui = "1.4.7"
+craft-settings = "1.4.7"
+
+# Async runtime for kernel process + socket supervision.
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "process",
+    "sync",
+    "time",
+    "io-util",
+    "macros",
+] }
+zeromq = { version = "0.7", default-features = false, features = ["tokio-runtime", "tcp-transport"] }
+bytes = "1"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rfd = "0.18"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Keep the app responsive in debug builds while compiling third-party code optimised.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
