@@ -29,6 +29,9 @@ use crate::ui::theme::Tokens;
 const KERNEL_START_HINT: &str =
     "No kernel is available. Install one with Kernel → Install Python Kernel.";
 
+/// How long a running cell may go without any kernel activity before it is shown as stalled.
+const CELL_STALL_AFTER: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy)]
 enum DialogPurpose {
     Open,
@@ -50,6 +53,18 @@ struct KernelLoss {
     title: String,
     detail: String,
     cells: Vec<CellId>,
+}
+
+/// Give up on one stalled cell: mark it cancelled so a late reply is ignored, stop tracking it as
+/// running and drop it from the queue. Returns whether the cell was still in the stalled set.
+fn cancel_stalled(session: &mut NotebookSession, id: CellId) -> bool {
+    if !session.stalled.contains(&id) {
+        return false;
+    }
+    session.exec.set(id, ExecState::Cancelled);
+    session.clear_running(id);
+    session.queue.remove(id);
+    true
 }
 
 /// Reset a session after its kernel died and queue the cells that were interrupted, so a fresh
@@ -531,6 +546,7 @@ impl App {
         };
         if let Some(session) = self.sessions.get_mut(tab) {
             session.exec.set(cell, ExecState::Running);
+            session.mark_running(cell);
             session.kernel_state = KernelState::Busy;
         }
         self.kernels.execute(kernel, cell, code);
@@ -630,6 +646,8 @@ impl App {
         session.kernel = None;
         session.kernel_state = KernelState::Dead(detail.to_owned());
         session.heartbeat_misses = 0;
+        session.running.clear();
+        session.stalled.clear();
         let interrupted = session.exec.active();
         for id in &interrupted {
             session.exec.set(*id, ExecState::Error);
@@ -687,6 +705,8 @@ impl App {
         }
         session.queue.clear();
         session.heartbeat_misses = 0;
+        session.running.clear();
+        session.stalled.clear();
         session.kernel_state = KernelState::NotStarted;
         self.status = "Kernel stopped; it will restart on the next run".to_owned();
     }
@@ -739,9 +759,13 @@ impl App {
             KernelEvent::ExecCount { kernel, cell, count } => {
                 if let Some(tab) = self.tab_of_kernel(kernel) {
                     if let Some(session) = self.sessions.get_mut(tab) {
+                        if session.exec.state(cell) == ExecState::Cancelled {
+                            return;
+                        }
                         if let Some(target) = session.notebook.cell_by_id_mut(cell) {
                             target.execution_count = Some(count);
                         }
+                        session.note_activity(cell);
                     }
                 }
             }
@@ -752,9 +776,15 @@ impl App {
             } => {
                 if let Some(tab) = self.tab_of_kernel(kernel) {
                     if let Some(session) = self.sessions.get_mut(tab) {
+                        // A cancelled cell may still deliver output; it no longer belongs to anything
+                        // the user is waiting for, so it is dropped rather than shown.
+                        if session.exec.state(cell) == ExecState::Cancelled {
+                            return;
+                        }
                         if let Some(target) = session.notebook.cell_by_id_mut(cell) {
                             target.push_output(output);
                         }
+                        session.note_activity(cell);
                         session.mark_edited();
                     }
                 }
@@ -762,9 +792,13 @@ impl App {
             KernelEvent::ExecDone { kernel, cell, ok } => {
                 if let Some(tab) = self.tab_of_kernel(kernel) {
                     if let Some(session) = self.sessions.get_mut(tab) {
-                        session
-                            .exec
-                            .set(cell, if ok { ExecState::Ok } else { ExecState::Error });
+                        // A reply for a cell the user gave up on must not flip it back to a result.
+                        if session.exec.state(cell) != ExecState::Cancelled {
+                            session
+                                .exec
+                                .set(cell, if ok { ExecState::Ok } else { ExecState::Error });
+                        }
+                        session.clear_running(cell);
                     }
                 }
             }
@@ -906,6 +940,23 @@ impl App {
                 if let Some(session) = self.sessions.get_mut(tab) {
                     if let Some(index) = session.active_index() {
                         session.notebook.set_kind(index, kind);
+                    }
+                }
+            }
+            A::CancelStalledCell(id) => {
+                let mut cancel = false;
+                let mut kernel = None;
+                if let Some(session) = self.sessions.get_mut(tab) {
+                    cancel = cancel_stalled(session, id);
+                    kernel = session.kernel;
+                }
+                if cancel {
+                    self.status = "Cancelled the stalled cell".to_owned();
+                }
+                if cancel {
+                    if let Some(kernel) = kernel {
+                        // The reply may never come, but the code the cell sent can still be stopped.
+                        self.kernels.interrupt(kernel);
                     }
                 }
             }
@@ -1185,6 +1236,24 @@ impl App {
         }
     }
 
+    /// Flag the running cell when the kernel has gone quiet on it for too long. Heartbeats can be
+    /// flowing perfectly while one cell's reply never arrives, so this is a separate signal from
+    /// the kernel-health warning.
+    fn check_stalled_cells(&mut self, ctx: &Context) {
+        let mut waiting = false;
+        for session in &mut self.sessions {
+            session.detect_stalls(CELL_STALL_AFTER);
+            // A quiet kernel sends no events to wake the UI, so keep ticking until every running
+            // cell has either finished or been flagged.
+            if session.stalled.len() < session.running.len() {
+                waiting = true;
+            }
+        }
+        if waiting {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
     fn check_close(&mut self, ctx: &Context) {
         if !ctx.input(|input| input.viewport().close_requested()) || self.allow_close {
             return;
@@ -1450,6 +1519,29 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_stalled_cell_drops_it_from_tracking_and_the_queue() {
+        let mut notebook = Notebook::new(9);
+        let stuck = code_cell(&mut notebook, 0);
+        let waiting = code_cell(&mut notebook, 1);
+        let mut session = NotebookSession::new(notebook);
+        session.exec.set(stuck, ExecState::Running);
+        session.exec.set(waiting, ExecState::Queued);
+        session.mark_running(stuck);
+        session.stalled.insert(stuck);
+        session.queue.push_back(waiting);
+
+        assert!(cancel_stalled(&mut session, stuck));
+
+        assert_eq!(session.exec.state(stuck), ExecState::Cancelled);
+        assert!(session.running.is_empty());
+        assert!(session.stalled.is_empty());
+        assert_eq!(session.queue.len(), 1, "other queued cells are untouched");
+        assert_eq!(session.exec.state(waiting), ExecState::Queued);
+        // Clicking cancel again (or on a cell that recovered) does nothing.
+        assert!(!cancel_stalled(&mut session, stuck));
+    }
+
+    #[test]
     fn rerun_skips_cells_deleted_while_the_kernel_was_gone() {
         let mut notebook = Notebook::new(8);
         let kept = code_cell(&mut notebook, 0);
@@ -1483,6 +1575,7 @@ impl eframe::App for App {
         self.poll_discovery();
         self.poll_install();
         self.poll_dialog(ctx);
+        self.check_stalled_cells(ctx);
 
         // Keyboard first: selection and run changes should be visible in this same frame.
         let editor_focused = self
@@ -1567,12 +1660,12 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(10, 2)),
             )
             .show(ui, |ui| {
-                ui::workspace::status_bar(
+                actions.extend(ui::workspace::status_bar(
                     ui,
                     &tokens,
                     self.sessions.get(self.active_tab),
                     &self.status,
-                );
+                ));
             });
 
         if self.prefs.sidebar_visible {

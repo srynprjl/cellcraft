@@ -16,6 +16,9 @@ pub enum ExecState {
     Ok,
     /// Finished with an exception.
     Error,
+    /// The user stopped waiting for this cell. It is no longer active, and a reply that turns up
+    /// later is ignored.
+    Cancelled,
 }
 
 impl ExecState {
@@ -31,6 +34,7 @@ impl ExecState {
             Self::Running => "*",
             Self::Ok => "",
             Self::Error => "",
+            Self::Cancelled => "×",
         }
     }
 }

@@ -202,6 +202,7 @@ pub fn cell_list(
             want_focus,
             collapsed: collapsed.contains(&id),
             state,
+            stalled: session.stalled.contains(&id),
         };
         let Some(cell) = session.notebook.cell_mut(index) else {
             continue;
@@ -380,7 +381,8 @@ pub fn status_bar(
     tokens: &Tokens,
     session: Option<&NotebookSession>,
     message: &str,
-) {
+) -> Vec<Action> {
+    let mut actions = Vec::new();
     ui.horizontal(|ui| {
         ui.label(RichText::new(message).size(11.5).color(tokens.text_dim));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -397,9 +399,27 @@ pub fn status_bar(
                 };
                 ui.label(RichText::new(mode).size(11.5).color(tokens.text_dim));
                 ui.separator();
-                if let Some(note) = stall_note(session.heartbeat_misses) {
-                    ui.label(RichText::new(note).size(11.5).color(tokens.error));
-                    ui.separator();
+                if session.heartbeat_misses > 0 {
+                    // The warning is the moment the kernel is worth acting on, so the controls to
+                    // interrupt or replace it sit next to it instead of behind the Kernel menu.
+                    if let Some(note) = stall_note(session.heartbeat_misses) {
+                        ui.label(RichText::new(note).size(11.5).color(tokens.error));
+                        if ui
+                            .add(egui::Button::new(RichText::new("Restart").size(11.0)).small())
+                            .on_hover_text("Stop this kernel; the next run starts a fresh one")
+                            .clicked()
+                        {
+                            actions.push(Action::RestartKernel);
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("Interrupt").size(11.0)).small())
+                            .on_hover_text("Ask the kernel to stop the running cell (Ctrl+.)")
+                            .clicked()
+                        {
+                            actions.push(Action::InterruptKernel);
+                        }
+                        ui.separator();
+                    }
                 }
                 ui.label(
                     RichText::new(session.kernel_state.label())
@@ -413,6 +433,7 @@ pub fn status_bar(
             }
         });
     });
+    actions
 }
 
 pub fn welcome(ui: &mut Ui, tokens: &Tokens) -> Vec<Action> {

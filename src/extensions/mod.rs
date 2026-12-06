@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+use crate::core::cell::CellId;
+
 /// Everything the user can ask CellCraft to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -35,6 +37,8 @@ pub enum Action {
     ToMarkdown,
     ToRaw,
     ClearCellOutputs,
+    /// Stop waiting for the cell that has gone quiet.
+    CancelStalledCell(CellId),
     ClearAllOutputs,
     MoveCellUp,
     MoveCellDown,

@@ -6,7 +6,7 @@ use egui::{
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
-use crate::core::cell::{Cell, CellKind};
+use crate::core::cell::{Cell, CellId, CellKind};
 use crate::core::execution::ExecState;
 use crate::extensions::Action;
 
@@ -24,6 +24,8 @@ pub struct CellParams<'a> {
     pub want_focus: bool,
     pub collapsed: bool,
     pub state: ExecState,
+    /// The kernel has gone quiet on this cell for too long.
+    pub stalled: bool,
 }
 
 /// What the user did inside one cell this frame.
@@ -84,6 +86,9 @@ pub fn cell_ui(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 header(ui, cell, params, &mut out);
+                if params.stalled {
+                    stalled_notice(ui, cell.id, params, &mut out);
+                }
                 ui.add_space(2.0);
                 body(ui, cell, params, cache, &mut out);
                 outputs_section(ui, cell, params, cache, &mut out);
@@ -99,6 +104,26 @@ pub fn cell_ui(
         }
     });
     out
+}
+
+/// Shown on the cell whose reply has not arrived: waiting longer will not help, so the only useful
+/// action is offered right here rather than in a menu.
+fn stalled_notice(ui: &mut Ui, cell: CellId, params: &CellParams<'_>, out: &mut CellUi) {
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("No reply from the kernel — this cell may be stuck.")
+                .size(11.0)
+                .color(params.tokens.error),
+        );
+        if ui
+            .add(egui::Button::new(RichText::new("Cancel cell").size(11.0)).small())
+            .on_hover_text("Stop waiting for this cell and ask the kernel to interrupt it")
+            .clicked()
+        {
+            out.actions.push(Action::CancelStalledCell(cell));
+        }
+    });
 }
 
 fn gutter(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>) -> Response {

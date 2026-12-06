@@ -1,6 +1,7 @@
 //! Notebook sessions: a notebook plus the kernel it runs on and its editor state.
 
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use super::cell::CellId;
 use super::execution::{ExecutionTracker, RunQueue};
@@ -71,6 +72,11 @@ pub struct NotebookSession {
     pub pending_focus: Option<CellId>,
     /// Set to scroll the active cell into view next frame.
     pub scroll_to: Option<CellId>,
+    /// Cells sent to the kernel, with the time each last showed any sign of life. A cell whose
+    /// reply never arrives stays here, which is what makes it detectable.
+    pub running: HashMap<CellId, Instant>,
+    /// Cells still marked running that have gone quiet for longer than the stall timeout.
+    pub stalled: HashSet<CellId>,
     pub last_edit: Option<Instant>,
     pub saved_at: Option<Instant>,
 }
@@ -90,6 +96,8 @@ impl NotebookSession {
             active,
             pending_focus: None,
             scroll_to: None,
+            running: HashMap::new(),
+            stalled: HashSet::new(),
             last_edit: None,
             saved_at: None,
         }
@@ -176,12 +184,45 @@ impl NotebookSession {
         }
     }
 
+    /// Remember that `id` was just sent to the kernel.
+    pub fn mark_running(&mut self, id: CellId) {
+        self.running.insert(id, Instant::now());
+        self.stalled.remove(&id);
+    }
+
+    /// Record kernel activity for `id`; any sign of life clears its stall warning.
+    pub fn note_activity(&mut self, id: CellId) {
+        if let Some(last) = self.running.get_mut(&id) {
+            *last = Instant::now();
+            self.stalled.remove(&id);
+        }
+    }
+
+    /// The kernel replied for (or lost) this cell, so it is no longer being waited on.
+    pub fn clear_running(&mut self, id: CellId) {
+        self.running.remove(&id);
+        self.stalled.remove(&id);
+    }
+
+    /// Flag every cell that has been running without any activity for at least `timeout`, and
+    /// forget warnings for cells that are no longer running.
+    pub fn detect_stalls(&mut self, timeout: Duration) {
+        self.stalled.retain(|id| self.running.contains_key(id));
+        for (id, last) in &self.running {
+            if last.elapsed() >= timeout {
+                self.stalled.insert(*id);
+            }
+        }
+    }
+
     /// Reset transient execution state (used on restart / shutdown).
     pub fn reset_execution(&mut self) {
         self.exec.clear();
         self.queue.clear();
         self.kernel_state = KernelState::NotStarted;
         self.heartbeat_misses = 0;
+        self.running.clear();
+        self.stalled.clear();
         self.kernel = None;
     }
 }
@@ -228,6 +269,45 @@ mod tests {
         assert_eq!(session.pending_focus, Some(active));
         session.end_edit();
         assert_eq!(session.mode, EditMode::Command);
+    }
+
+    #[test]
+    fn a_running_cell_is_only_stalled_after_the_timeout() {
+        let mut session = session();
+        let cell = session.active.unwrap();
+        session.mark_running(cell);
+
+        session.detect_stalls(Duration::from_secs(60));
+        assert!(session.stalled.is_empty());
+
+        session.detect_stalls(Duration::ZERO);
+        assert!(session.stalled.contains(&cell));
+
+        session.note_activity(cell);
+        assert!(
+            session.stalled.is_empty(),
+            "activity clears the stall warning"
+        );
+
+        session.clear_running(cell);
+        assert!(session.running.is_empty());
+        session.detect_stalls(Duration::ZERO);
+        assert!(session.stalled.is_empty());
+    }
+
+    #[test]
+    fn a_reply_that_never_arrives_leaves_its_cell_detectable() {
+        let mut session = session();
+        let lost = session.notebook.cell(0).map(|cell| cell.id).unwrap();
+        let next = session.notebook.cell(1).map(|cell| cell.id).unwrap();
+        session.mark_running(lost);
+        // The kernel reports idle without answering the lost cell, so the next cell starts.
+        session.mark_running(next);
+
+        session.detect_stalls(Duration::ZERO);
+
+        assert!(session.stalled.contains(&lost));
+        assert!(session.stalled.contains(&next));
     }
 
     #[test]
