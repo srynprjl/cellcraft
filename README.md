@@ -7,8 +7,25 @@ CellCraft talks to real Jupyter kernels over the ZeroMQ messaging protocol and r
 standard `.ipynb` files, so notebooks stay usable in JupyterLab, VS Code and nbconvert — and
 those tools' files open unchanged here.
 
+> **This is an experiment, not a featured application.** Its main objective is to find out how
+> fast a working, decent desktop app can be vibe-coded end to end — not to become a product.
+> It is **not intended for production use** and should not hold irreplaceable work: use
+> JupyterLab or VS Code for anything that matters, and keep backups of every notebook you open
+> here.
+>
 > Status: early (0.1.0). Built, tested and used on Linux. The Windows and macOS code paths exist
 > but have not been exercised on those platforms yet.
+
+## How this was built
+
+CellCraft is an experiment in vibe coding: nearly all of it was written by AI coding agents from
+natural-language requests rather than typed out by hand, and it has not been audited line by line
+by a human. The goal was to measure how quickly a working, decent app could be built this way, so
+effort that would normally go into review went into tests instead — unit tests for the document
+model, the `.ipynb` codec, the kernel transport and the app's action logic; round-trip tests that
+save through nbformat and a real JupyterLab server; and integration tests against a live
+`ipykernel`. Treat it accordingly: it is a demonstration, not a production tool. Run the suite,
+read the code you rely on, and expect rough edges outside the paths the tests cover.
 
 ## Features
 
@@ -73,8 +90,14 @@ edit it, `Esc` to return to command mode.
 ## Configuration
 
 Preferences (theme, editor font size, autosave interval, sidebar width, recent files, default
-kernel) are stored as `config.toml` in the platform config directory, via `craft-settings`
-(`~/.config/cellcraft/config.toml` on Linux). Set `CELLCRAFT_LOG` to change log verbosity.
+kernel, stalled-cell timeout) are stored as `config.toml` in the platform config directory, via
+`craft-settings` (`~/.config/cellcraft/config.toml` on Linux). Set `CELLCRAFT_LOG` to change log
+verbosity.
+
+`stall_seconds` controls when a running cell with no output is marked stalled: the default is
+`300` (five minutes), any positive value is the timeout in seconds, and `0` turns the warning off
+for cells that are expected to run silently for a long time. It can also be changed without
+editing the file: **View → Preferences…** (Ctrl+,) has a toggle and a slider for it.
 
 ## Notebook compatibility
 
