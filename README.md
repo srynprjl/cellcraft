@@ -105,6 +105,22 @@ CellCraft writes nbformat 4.5. On load it preserves everything it does not model
 ids, attachments, cell and notebook metadata, unknown output types and unknown top-level keys.
 Unknown mime types are kept but shown as a note rather than rendered.
 
+The short version, so the boundaries are clear before you rely on them:
+
+| Area | Status | What you get |
+| --- | --- | --- |
+| `.ipynb` files (nbformat 4.5) | Works | Reads v3 as well; cell ids, attachments, metadata and unknown keys survive a save |
+| Jupyter kernels | Works | Discovery, execution, interrupt, restart and shutdown over the ZeroMQ protocol; local processes only |
+| Common outputs | Works | stdout/stderr, execution results, tracebacks, PNG/JPEG images, markdown, JSON and `text/plain` |
+| Rich HTML output | Falls back | `text/html` is shown as its `text/plain` form, with a note saying so |
+| SVG and other rich mime types | Falls back | Preserved in the file, but shown as "no preview" instead of rendered |
+| `update_display_data` | Partial | Arrives as extra output blocks rather than updating the existing one in place |
+| Widgets and comms | Missing | No `comm_*` messages, so `ipywidgets` and other comm-based output cannot work |
+| `input()` | Missing | The kernel is told stdin is unavailable; calling it raises instead of prompting |
+| Math / LaTeX | Missing | Shown as source, no MathJax |
+| Completion and inspection | Missing | No `complete_request` or `inspect_request`, so no autocomplete or Shift+Tab help |
+| Remote kernels | Missing | No Jupyter server or kernel gateway; kernels are local child processes |
+
 Known limitations:
 
 - `input()` is not supported (the kernel is asked not to allow stdin); a cell that calls it
