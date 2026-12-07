@@ -63,6 +63,9 @@ To open a notebook directly:
 cargo run --release -- path/to/notebook.ipynb
 ```
 
+The same commands are available through [`just`](https://github.com/casey/just): `just build` and
+`just run [notebook]` wrap the invocations above, and `just --list` shows every recipe.
+
 ## Keyboard shortcuts
 
 Editing works in two modes, as in Jupyter: **command mode** (cell selected, keys control cells)
@@ -147,6 +150,18 @@ src/utils/         ANSI stripping, text truncation, timestamps, tracing setup
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layering and communication rules, and
 [docs/PLAN.md](docs/PLAN.md) for dependency justification and the phased plan.
 
+## Packaging
+
+[`packaging/`](packaging/README.md) holds recipes for building distribution packages from source:
+Arch (`PKGBUILD`), Fedora (RPM spec), Debian/Ubuntu (`debian/`), Windows (ZIP and Inno Setup
+installer) and macOS (`.app` bundle). Each target builds the same `cargo build --release --locked`
+binary.
+
+These recipes have not been run on real build hosts — shell syntax, the plist and the desktop entry
+were checked, nothing was built — so treat the first attempt for each as a work item. Android is
+documented but not packaged: the crate has no Android entry point, and without a local Python
+kernel it could not execute cells anyway. See [packaging/android/README.md](packaging/android/README.md).
+
 ## Tests
 
 ```bash
@@ -164,6 +179,10 @@ without metadata or output drift. Point `JUPYTER_PYTHON` at an interpreter with 
 ```bash
 JUPYTER_PYTHON=/path/to/venv/bin/python cargo test --test jupyter_roundtrip
 ```
+
+Most of these have recipes too: `just test` runs the suite, `just unit` only the unit tests, `just
+kernel` the ipykernel tests, and `just roundtrip /path/to/venv/bin/python` sets `JUPYTER_PYTHON`
+for you. `just --list` shows the rest.
 
 ## License
 
