@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+# Build from source with cargo; debhelper handles the rest.
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	CARGO_TARGET_DIR=target cargo build --release --locked
+
+override_dh_auto_test:
+	cargo test --release --locked --lib
+
+override_dh_auto_install:
+	install -Dm755 target/release/cellcraft \
+		debian/cellcraft/usr/bin/cellcraft
+	install -Dm644 packaging/cellcraft.desktop \
+		debian/cellcraft/usr/share/applications/cellcraft.desktop
+	# Provisional icon: the app has no dedicated application artwork yet.
+	install -Dm644 assets/icons/code.svg \
+		debian/cellcraft/usr/share/icons/hicolor/scalable/apps/cellcraft.svg
+	install -Dm644 LICENSE debian/cellcraft/usr/share/doc/cellcraft/LICENSE

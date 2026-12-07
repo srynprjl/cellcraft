@@ -1,0 +1,19 @@
+Source: cellcraft
+Section: science
+Priority: optional
+Maintainer: CellCraft authors <account@sysnefo.com>
+Build-Depends: debhelper-compat (= 13), cargo, rustc
+Standards-Version: 4.7.0
+Homepage: https://github.com/sysnefo/cellcraft
+Rules-Requires-Root: no
+
+Package: cellcraft
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: native Jupyter-compatible notebook application
+ CellCraft is a desktop notebook editor written in Rust with egui/eframe. It
+ talks to Jupyter kernels over the ZeroMQ messaging protocol and reads and
+ writes standard .ipynb files, so notebooks stay usable in JupyterLab, VS Code
+ and nbconvert.
+ .
+ This is an experiment in AI-assisted development, not a production tool.

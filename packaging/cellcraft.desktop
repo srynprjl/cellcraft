@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CellCraft
+Comment=Native, Jupyter-compatible notebook application
+Exec=cellcraft %f
+Icon=cellcraft
+Terminal=false
+Categories=Development;
+MimeType=application/x-ipynb+json;
+Keywords=notebook;jupyter;python;

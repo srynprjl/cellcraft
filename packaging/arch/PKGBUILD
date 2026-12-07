@@ -1,0 +1,33 @@
+# Maintainer: CellCraft authors
+pkgname=cellcraft
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native, Jupyter-compatible notebook application"
+arch=('x86_64' 'aarch64')
+url="https://github.com/sysnefo/cellcraft"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'libx11' 'libxcursor' 'libxrandr' 'libxi' 'wayland')
+makedepends=('cargo' 'rust' 'pkgconf')
+# Build from a tarball next to this PKGBUILD:
+#   git archive --prefix=cellcraft-$pkgver/ -o ../cellcraft-$pkgver.tar.gz HEAD
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  # --locked keeps the packaged dependency set identical to Cargo.lock.
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "$srcdir/target/release/cellcraft" "$pkgdir/usr/bin/cellcraft"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 packaging/cellcraft.desktop \
+    "$pkgdir/usr/share/applications/cellcraft.desktop"
+  # Provisional icon: the app has no dedicated application artwork yet.
+  install -Dm644 assets/icons/code.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/cellcraft.svg"
+}
