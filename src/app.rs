@@ -1899,6 +1899,7 @@ impl eframe::App for App {
                     &tokens,
                     &self.registry,
                     &self.prefs.recent_files,
+                    !self.specs.iter().any(|spec| spec.matches_language("python")),
                 ));
             });
 

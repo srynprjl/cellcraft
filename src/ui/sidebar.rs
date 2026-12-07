@@ -212,10 +212,14 @@ pub fn sidebar(
             }
         });
 
+    // Once a Python kernel is discoverable there is nothing to install, so the button goes away
+    // rather than sitting there as a no-op.
+    let has_python_kernel = specs.iter().any(|spec| spec.matches_language("python"));
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         ui.add_space(6.0);
-        if ui
-            .add(
+        if !has_python_kernel
+            && ui
+                .add(
                     egui::Button::new(
                         RichText::new("Install Python kernel").size(12.0),
                     )

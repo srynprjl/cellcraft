@@ -28,17 +28,23 @@ pub enum TabAction {
     New,
 }
 
+/// Draw the menu bar, hiding the kernel installer once `offer_kernel_install` is false because a
+/// Python kernel is already available.
 pub fn menu_bar(
     ui: &mut Ui,
     tokens: &Tokens,
     registry: &CommandRegistry,
     recent: &[PathBuf],
+    offer_kernel_install: bool,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     egui::containers::menu::MenuBar::new().ui(ui, |ui| {
         for section in Section::ALL {
             ui.menu_button(section.label(), |ui| {
                 for command in registry.in_section(section) {
+                    if !offer_kernel_install && command.action == Action::InstallKernel {
+                        continue;
+                    }
                     if command.separator_before {
                         ui.separator();
                     }
