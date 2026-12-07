@@ -84,14 +84,19 @@ pub fn cell_ui(
             .corner_radius(6)
             .inner_margin(Margin::symmetric(10, 7))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                header(ui, cell, params, &mut out);
-                if params.stalled {
-                    stalled_notice(ui, cell.id, params, &mut out);
-                }
-                ui.add_space(2.0);
-                body(ui, cell, params, cache, &mut out);
-                outputs_section(ui, cell, params, cache, &mut out);
+                // The frame sits inside `ui.horizontal_top`, and a child `Ui` inherits its
+                // parent's layout: without this vertical scope the header and the editor would be
+                // laid out side by side, leaving the editor only a few pixels wide.
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    header(ui, cell, params, &mut out);
+                    if params.stalled {
+                        stalled_notice(ui, cell.id, params, &mut out);
+                    }
+                    ui.add_space(2.0);
+                    body(ui, cell, params, cache, &mut out);
+                    outputs_section(ui, cell, params, cache, &mut out);
+                });
             });
 
         out.rect = inner.response.rect.expand2(vec2(2.0, 2.0));
