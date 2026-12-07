@@ -35,6 +35,11 @@ read the code you rely on, and expect rough edges outside the paths the tests co
   them on demand, and runs execution off the UI thread. Interrupt, restart and shut down from the
   toolbar or Kernel menu. If no Python kernel is present, **Kernel → Install Python Kernel**
   creates a private virtualenv with `ipykernel` under CellCraft's data directory.
+- **Project environments** — opening a notebook, or **File → Open Folder…** (Ctrl+Shift+O),
+  adopts the nearest `.venv`/`venv`/`env` beside or above it, so the notebook runs with the
+  project's own packages. **Kernel → Install Python Packages…** runs `pip install` into that
+  environment (or CellCraft's own when the project has none), and a cell that fails with
+  `ModuleNotFoundError` offers an **Install <package>** button for the environment it ran in.
 - **Outputs** — stdout/stderr, execution results, tracebacks, `image/png` and `image/jpeg`,
   `text/plain`, JSON and rendered `text/markdown`. HTML-rich outputs fall back to their
   `text/plain` representation and say so.
