@@ -32,6 +32,8 @@ const KERNEL_START_HINT: &str =
 #[derive(Clone, Copy)]
 enum DialogPurpose {
     Open,
+    /// Pick a directory to use as the project: file browser and project virtualenv.
+    OpenFolder,
     /// Ask for a path for this notebook (by id), then save it.
     SaveAs(u64),
     /// Ask for a path for this notebook (by id) as part of "Save all and quit".
@@ -135,10 +137,17 @@ pub struct App {
     last_autosave: Instant,
 
     specs: Vec<KernelSpec>,
+    /// Kernel specs for project `.venv`s found when notebooks or folders were opened. Kept apart
+    /// from a discovery pass so a refresh does not drop them.
+    project_specs: Vec<KernelSpec>,
     discovery_notes: Vec<String>,
     discovery_rx: Option<Receiver<Discovery>>,
     install_rx: Option<Receiver<InstallEvent>>,
     install_status: Option<String>,
+    /// Whether the install currently running is pip for extra packages rather than the kernel.
+    packages_install: bool,
+    packages_open: bool,
+    packages_input: String,
 
     browser: Browser,
     dialog: Option<PendingDialog>,
@@ -206,10 +215,14 @@ impl App {
             pending_saves: HashMap::new(),
             last_autosave: Instant::now(),
             specs: Vec::new(),
+            project_specs: Vec::new(),
             discovery_notes: Vec::new(),
             discovery_rx: None,
             install_rx: None,
             install_status: None,
+            packages_install: false,
+            packages_open: false,
+            packages_input: String::new(),
             browser: Browser::new(browser_dir),
             dialog: None,
             status: "Ready".to_owned(),
@@ -275,6 +288,9 @@ impl App {
                 self.sessions.push(session);
                 self.active_tab = self.sessions.len() - 1;
                 self.status = format!("Opened {}", path.display());
+                if let Some(dir) = path.parent() {
+                    self.adopt_project_venv(dir);
+                }
             }
             Err(error) => {
                 self.prefs.remove_recent(path);
@@ -452,6 +468,11 @@ impl App {
         };
         self.discovery_rx = None;
         self.specs = found.specs;
+        for spec in &self.project_specs {
+            if !self.specs.iter().any(|known| known.name == spec.name) {
+                self.specs.push(spec.clone());
+            }
+        }
         self.discovery_notes = found.notes;
         if !self.specs.is_empty()
             && !self.specs.iter().any(|spec| spec.name == self.prefs.default_kernel)
@@ -479,7 +500,12 @@ impl App {
         }
         if let Some(result) = finished {
             self.install_rx = None;
+            let packages = std::mem::replace(&mut self.packages_install, false);
             match result {
+                Ok(_) if packages => {
+                    self.install_status = Some("Packages installed".to_owned());
+                    self.status = "Python packages installed".to_owned();
+                }
                 Ok(python) => {
                     self.install_status = Some(format!("Installed {}", python.display()));
                     self.status = "Python kernel installed".to_owned();
@@ -487,7 +513,11 @@ impl App {
                 }
                 Err(error) => {
                     self.install_status = None;
-                    self.error = Some(format!("The Python kernel could not be installed:\n{error}"));
+                    self.error = Some(if packages {
+                        format!("The packages could not be installed:\n{error}")
+                    } else {
+                        format!("The Python kernel could not be installed:\n{error}")
+                    });
                 }
             }
         }
@@ -853,6 +883,7 @@ impl App {
         match action {
             A::NewNotebook => self.new_notebook(),
             A::OpenNotebook => self.ask_open(),
+            A::OpenFolder => self.ask_open_folder(),
             A::OpenPath(path) => {
                 if path.is_file() {
                     self.open_path(&path);
@@ -1038,6 +1069,11 @@ impl App {
                     self.install_status = Some("Preparing the CellCraft Python environment…".into());
                 }
             }
+            A::InstallPackages => {
+                self.packages_input.clear();
+                self.packages_open = true;
+            }
+            A::InstallPackage(name) => self.install_package(name),
             A::RefreshKernels => self.start_discovery(),
             A::ToggleSidebar => self.prefs.sidebar_visible = !self.prefs.sidebar_visible,
             A::CycleTheme => {
@@ -1090,6 +1126,93 @@ impl App {
         });
     }
 
+    fn ask_open_folder(&mut self) {
+        let start = self.prefs.last_directory.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_folder());
+        });
+        self.dialog = Some(PendingDialog {
+            purpose: DialogPurpose::OpenFolder,
+            rx,
+        });
+    }
+
+    /// Point the file browser at `dir` and run its notebooks with its `.venv`, when it has one.
+    fn open_folder(&mut self, dir: PathBuf) {
+        self.browser.dir = dir.clone();
+        self.browser.refresh();
+        self.prefs.last_directory = Some(dir.clone());
+        if !self.adopt_project_venv(&dir) {
+            self.status = format!(
+                "Opened folder {} — no .venv found, using the selected kernel",
+                dir.display()
+            );
+        }
+    }
+
+    /// Adopt the `.venv` of the project containing `dir`, if there is one.
+    ///
+    /// A project venv without `ipykernel` is still remembered as the install target, so the button
+    /// in the error output can put a package there, but it is not selected as the kernel.
+    fn adopt_project_venv(&mut self, dir: &Path) -> bool {
+        let Some(venv) = discovery::project_venv(dir) else {
+            return false;
+        };
+        let spec = discovery::project_kernel_spec(&venv);
+        let ready = discovery::python_has_ipykernel(&discovery::venv_python(&venv));
+        if !self.specs.iter().any(|known| known.name == spec.name) {
+            self.project_specs.push(spec.clone());
+            self.specs.push(spec.clone());
+        }
+        let tab = self.active_tab;
+        if let Some(session) = self.sessions.get_mut(tab) {
+            session.project_venv = Some(venv.clone());
+            if ready {
+                session.spec_name = Some(spec.name.clone());
+            }
+        }
+        self.status = if ready {
+            format!("Using the project environment {}", venv.display())
+        } else {
+            format!(
+                "{} has no ipykernel; Kernel → Install Python Packages… installs into it",
+                venv.display()
+            )
+        };
+        true
+    }
+
+    /// The interpreter packages go into: the notebook's project venv, else CellCraft's.
+    fn package_target(&self) -> Option<PathBuf> {
+        let python = self
+            .sessions
+            .get(self.active_tab)
+            .and_then(|session| session.project_venv.as_ref())
+            .map(|venv| discovery::venv_python(venv))
+            .or_else(|| {
+                discovery::managed_venv_dir().map(|venv| discovery::venv_python(&venv))
+            })?;
+        python.is_file().then_some(python)
+    }
+
+    /// Install one package, because a cell said it could not import it.
+    fn install_package(&mut self, name: String) {
+        if self.install_rx.is_some() {
+            self.status = "Another install is still running".to_owned();
+            return;
+        }
+        let target = self.package_target();
+        self.packages_install = true;
+        self.install_status = Some(format!("Installing {name}…"));
+        self.status = format!("Installing {name}…");
+        self.install_rx = Some(install::install_packages(target, vec![name]));
+    }
+
     fn ask_save_as(&mut self, tab: usize) {
         let Some(id) = self.sessions.get(tab).map(NotebookSession::notebook_id) else {
             return;
@@ -1139,6 +1262,11 @@ impl App {
             DialogPurpose::Open => {
                 if let Some(path) = path {
                     self.open_path(&path);
+                }
+            }
+            DialogPurpose::OpenFolder => {
+                if let Some(dir) = path {
+                    self.open_folder(dir);
                 }
             }
             DialogPurpose::SaveAs(id) => {
@@ -1353,6 +1481,81 @@ impl App {
         self.preferences = open && !closed;
     }
 
+    /// `pip install` into CellCraft's own virtualenv, so a notebook can use packages the system
+    /// Python does not have without touching that interpreter.
+    fn packages_dialog(&mut self, ctx: &Context) {
+        let tokens = self.tokens;
+        let mut open = true;
+        let mut close = false;
+        let mut install_now = false;
+
+        egui::Window::new("Install Python packages")
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(430.0);
+                let target = self
+                    .package_target()
+                    .map(|python| python.display().to_string())
+                    .unwrap_or_else(|| "CellCraft's virtualenv (install the kernel first)".to_owned());
+                ui.label(
+                    RichText::new(format!("Installed with {target}"))
+                        .size(12.0)
+                        .color(tokens.text_dim),
+                );
+                ui.add_space(6.0);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.packages_input)
+                        .hint_text("pandas seaborn")
+                        .desired_width(f32::INFINITY),
+                );
+                if edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    install_now = true;
+                }
+                ui.label(
+                    RichText::new("Separate package names with spaces or commas.")
+                        .size(11.0)
+                        .color(tokens.text_dim),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Install").clicked() {
+                        install_now = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+                if let Some(status) = &self.install_status {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(status).size(11.0).color(tokens.text_dim));
+                }
+            });
+
+        if install_now {
+            match crate::kernel::install::parse_requirements(&self.packages_input) {
+                Ok(specs) => {
+                    if self.install_rx.is_some() {
+                        self.install_status = Some("Another install is still running".to_owned());
+                    } else {
+                        self.install_status = Some(format!("Installing {}…", specs.join(" ")));
+                        self.packages_install = true;
+                        let target = self.package_target();
+                        self.install_rx = Some(crate::kernel::install::install_packages(target, specs));
+                        close = true;
+                    }
+                }
+                Err(message) => self.install_status = Some(message),
+            }
+        }
+
+        if !open || close {
+            self.packages_open = false;
+        }
+    }
+
     fn modals(&mut self, ctx: &Context) {
         if self.about {
             egui::Window::new("About CellCraft")
@@ -1374,6 +1577,10 @@ impl App {
 
         if self.preferences {
             self.preferences_dialog(ctx);
+        }
+
+        if self.packages_open {
+            self.packages_dialog(ctx);
         }
 
         if let Some(message) = self.error.clone() {

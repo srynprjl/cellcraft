@@ -63,6 +63,9 @@ pub struct NotebookSession {
     pub heartbeat_misses: u32,
     /// Kernelspec used for this session, for restart and for `metadata.kernelspec`.
     pub spec_name: Option<String>,
+    /// Virtualenv of the project this notebook was opened from, when it has one. Packages are
+    /// installed here rather than into CellCraft's managed environment.
+    pub project_venv: Option<std::path::PathBuf>,
     pub exec: ExecutionTracker,
     pub queue: RunQueue,
     pub mode: EditMode,
@@ -90,6 +93,7 @@ impl NotebookSession {
             kernel_state: KernelState::NotStarted,
             heartbeat_misses: 0,
             spec_name: None,
+            project_venv: None,
             exec: ExecutionTracker::default(),
             queue: RunQueue::default(),
             mode: EditMode::Command,

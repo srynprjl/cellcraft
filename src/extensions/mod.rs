@@ -14,6 +14,8 @@ pub enum Action {
     // File
     NewNotebook,
     OpenNotebook,
+    /// Open a directory: the file browser, and the `.venv` the notebooks in it run with.
+    OpenFolder,
     OpenPath(PathBuf),
     Save,
     SaveAs,
@@ -50,6 +52,10 @@ pub enum Action {
     RestartKernel,
     ShutdownKernel,
     InstallKernel,
+    /// `pip install` extra packages into CellCraft's managed virtualenv.
+    InstallPackages,
+    /// `pip install` one package, named by a cell that failed to import it.
+    InstallPackage(String),
     RefreshKernels,
     // View / navigation
     Preferences,
@@ -164,6 +170,7 @@ fn standard_commands() -> Vec<Command> {
     vec![
         command("file.new", "New Notebook", "Ctrl+N", S::File, A::NewNotebook),
         command("file.open", "Open Notebook…", "Ctrl+O", S::File, A::OpenNotebook),
+        command("file.open_folder", "Open Folder…", "Ctrl+Shift+O", S::File, A::OpenFolder),
         command("file.save", "Save", "Ctrl+S", S::File, A::Save),
         command("file.save_as", "Save As…", "Ctrl+Shift+S", S::File, A::SaveAs),
         command("file.close_tab", "Close Notebook", "Ctrl+W", S::File, A::CloseTab),
@@ -274,6 +281,13 @@ fn standard_commands() -> Vec<Command> {
                 A::InstallKernel,
             )
         },
+        command(
+            "kernel.install_packages",
+            "Install Python Packages…",
+            "",
+            S::Kernel,
+            A::InstallPackages,
+        ),
         command(
             "kernel.refresh",
             "Refresh Kernel List",

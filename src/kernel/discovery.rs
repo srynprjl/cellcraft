@@ -217,7 +217,51 @@ pub fn python_kernel_spec(
     }
 }
 
-fn python_has_ipykernel(python: &Path) -> bool {
+/// A project's own virtualenv, found next to the notebook (or folder) or in one of its parents.
+///
+/// Opening a notebook or a folder adopts this environment, so a project that keeps its dependencies
+/// in `.venv` runs with them instead of with CellCraft's managed Python.
+pub fn project_venv(start: &Path) -> Option<PathBuf> {
+    let start = if start.is_dir() {
+        start
+    } else {
+        start.parent()?
+    };
+    for directory in start.ancestors().take(6) {
+        for name in [".venv", "venv", "env"] {
+            let candidate = directory.join(name);
+            if venv_python(&candidate).is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Kernel spec that runs inside a project virtualenv.
+///
+/// The name carries a hash of the path so two projects with different `.venv`s can be open at once.
+pub fn project_kernel_spec(venv: &Path) -> KernelSpec {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    venv.hash(&mut hasher);
+    let name = format!("project-venv-{:08x}", hasher.finish() as u32);
+    let project = venv
+        .parent()
+        .and_then(|directory| directory.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "project".to_owned());
+    python_kernel_spec(
+        &venv_python(venv),
+        &name,
+        &format!("Python ({project} venv)"),
+        false,
+    )
+}
+
+/// True when `python` can import `ipykernel`, i.e. it can host a kernel.
+pub fn python_has_ipykernel(python: &Path) -> bool {
     if !python.is_file() {
         return false;
     }
@@ -310,6 +354,32 @@ mod tests {
         } else {
             assert!(path.ends_with("bin/python"));
         }
+    }
+
+    #[test]
+    fn a_project_venv_is_found_next_to_the_notebook_and_above_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("analysis");
+        std::fs::create_dir_all(project.join("notebooks")).unwrap();
+        assert_eq!(project_venv(&project), None);
+
+        let venv = project.join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("bin/python"), "").unwrap();
+        let python = venv_python(&venv);
+        if !python.is_file() {
+            // Windows builds look for Scripts/python.exe; create that layout instead.
+            std::fs::create_dir_all(venv.join("Scripts")).unwrap();
+            std::fs::write(venv.join("Scripts/python.exe"), "").unwrap();
+        }
+        assert_eq!(project_venv(&project), Some(venv.clone()));
+        // A notebook in a subfolder finds the project venv by walking up.
+        assert_eq!(project_venv(&project.join("notebooks")), Some(venv.clone()));
+
+        let spec = project_kernel_spec(&venv);
+        assert!(spec.name.starts_with("project-venv-"));
+        assert!(spec.display_name.contains("analysis"));
+        assert_eq!(spec.command(Path::new("/tmp/c.json")).0, venv_python(&venv).display().to_string());
     }
 
     #[test]

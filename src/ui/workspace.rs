@@ -355,6 +355,9 @@ pub fn shortcut(
     if shortcut(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
         actions.push(Action::SaveAs);
     }
+    if shortcut(Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
+        actions.push(Action::OpenFolder);
+    }
     if shortcut(Modifiers::COMMAND, Key::O) {
         actions.push(Action::OpenNotebook);
     }

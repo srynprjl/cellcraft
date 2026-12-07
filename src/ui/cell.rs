@@ -108,6 +108,7 @@ pub fn cell_ui(
                 }
                 body(ui, cell, params, cache, &mut out);
                 outputs_section(ui, cell, params, cache, &mut out);
+                install_hint(ui, cell, params, &mut out);
             });
         });
 
@@ -237,6 +238,37 @@ fn toolbar_row(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>, out: &mut Cell
                 );
             }
         });
+    });
+}
+
+/// When a cell failed because a package is missing, offer to install it into the environment the
+/// notebook runs in instead of making the user retype the failed cell after a manual install.
+fn install_hint(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>, out: &mut CellUi) {
+    if params.state != ExecState::Error {
+        return;
+    }
+    let Some(module) = cell.outputs.iter().find_map(|output| match output {
+        crate::core::cell::Output::Error { .. } => {
+            crate::utils::missing_module(&output.traceback_text())
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("“{module}” is not installed here."))
+                .size(11.0)
+                .color(params.tokens.text_dim),
+        );
+        if ui
+            .add(egui::Button::new(RichText::new(format!("Install {module}")).size(11.0)).small())
+            .on_hover_text("pip install into the environment this notebook runs in")
+            .clicked()
+        {
+            out.actions.push(Action::InstallPackage(module));
+        }
     });
 }
 

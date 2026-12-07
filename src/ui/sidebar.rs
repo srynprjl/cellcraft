@@ -216,17 +216,26 @@ pub fn sidebar(
         ui.add_space(6.0);
         if ui
             .add(
-                egui::Button::new(
-                    RichText::new("Install Python kernel").size(12.0),
+                    egui::Button::new(
+                        RichText::new("Install Python kernel").size(12.0),
+                    )
+                    .fill(tokens.accent_container),
                 )
-                .fill(tokens.accent_container),
-            )
-            .on_hover_text(
-                "Creates a private virtualenv with ipykernel in CellCraft's data folder",
-            )
-            .clicked()
+                .on_hover_text(
+                    "Creates a private virtualenv with ipykernel in CellCraft's data folder",
+                )
+                .clicked()
         {
             actions.push(Action::InstallKernel);
+        }
+        if ui
+            .add(
+                egui::Button::new(RichText::new("Install packages…").size(12.0)).frame(false),
+            )
+            .on_hover_text("pip install into CellCraft's virtualenv")
+            .clicked()
+        {
+            actions.push(Action::InstallPackages);
         }
         if let Some(status) = install_status {
             ui.label(RichText::new(status).size(10.5).color(tokens.text_dim));

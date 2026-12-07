@@ -144,3 +144,53 @@ mod tests {
         assert_eq!(civil_from_days(19_000), (2022, 1, 8));
     }
 }
+
+/// The module a failed import names, if the traceback says one is missing.
+///
+/// Only a plain top-level name is returned (`sklearn.utils` becomes `sklearn`), because that is what
+/// `pip install` takes.
+pub fn missing_module(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        let rest = if let Some(rest) = line.strip_prefix("ModuleNotFoundError: No module named ") {
+            rest
+        } else if let Some(rest) = line.strip_prefix("ImportError: No module named ") {
+            rest
+        } else {
+            continue;
+        };
+        let name = rest.trim().trim_matches(|ch| ch == '\'' || ch == '"');
+        let name = name.split('.').next().unwrap_or(name).trim();
+        if !name.is_empty() && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod missing_module_tests {
+    use super::missing_module;
+
+    #[test]
+    fn the_missing_package_is_read_from_the_traceback() {
+        let text = "Traceback (most recent call last):\n  File \"<stdin>\", line 1\n\
+                    ModuleNotFoundError: No module named 'pandas'";
+        assert_eq!(missing_module(text).as_deref(), Some("pandas"));
+        assert_eq!(
+            missing_module("ModuleNotFoundError: No module named 'sklearn.utils'").as_deref(),
+            Some("sklearn")
+        );
+        assert_eq!(
+            missing_module("ImportError: No module named seaborn").as_deref(),
+            Some("seaborn")
+        );
+    }
+
+    #[test]
+    fn other_errors_do_not_look_like_a_missing_package() {
+        assert_eq!(missing_module("ValueError: no module named here"), None);
+        assert_eq!(missing_module("ModuleNotFoundError: No module named ''"), None);
+        assert_eq!(missing_module(""), None);
+    }
+}
