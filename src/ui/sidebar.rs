@@ -134,11 +134,24 @@ pub fn sidebar(
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let icon = if entry.is_dir { "folder" } else { "file" };
-                let label = ui.horizontal(|ui| {
-                    icons::inline(ui, icon, 13.0, tokens.text_dim);
-                    ui.label(RichText::new(name).size(12.0).color(tokens.text))
-                });
-                if label.response.clicked() {
+                // The row itself has to be the clickable widget: the response of a layout scope
+                // only senses hover, so nothing inside it would ever report a click.
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 22.0),
+                    egui::Sense::click(),
+                );
+                if response.hovered() {
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::same(4), tokens.surface_high);
+                }
+                let mut row = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                icons::inline(&mut row, icon, 13.0, tokens.text_dim);
+                row.label(RichText::new(name).size(12.0).color(tokens.text));
+                if response.clicked() {
                     if entry.is_dir {
                         browser.dir = entry.path.clone();
                         browser.refresh();
