@@ -45,6 +45,14 @@ fn needs_file_name(session: &NotebookSession) -> bool {
     session.is_dirty() && session.notebook.path().is_none()
 }
 
+/// Result of the off-thread `import ipykernel` probe for a project environment.
+struct VenvCheck {
+    notebook: u64,
+    venv: PathBuf,
+    /// True when the interpreter can host a kernel.
+    ready: bool,
+}
+
 /// A kernel that went away while cells were queued or running.
 #[derive(Clone)]
 struct KernelLoss {
@@ -144,6 +152,9 @@ pub struct App {
     discovery_rx: Option<Receiver<Discovery>>,
     install_rx: Option<Receiver<InstallEvent>>,
     install_status: Option<String>,
+    /// Project virtualenvs whose interpreter is being checked in the background. Starting a Python
+    /// interpreter takes long enough that doing it while opening a notebook would stall the frame.
+    venv_checks: Vec<Receiver<VenvCheck>>,
     /// Whether the install currently running is pip for extra packages rather than the kernel.
     packages_install: bool,
     packages_open: bool,
@@ -220,6 +231,7 @@ impl App {
             discovery_rx: None,
             install_rx: None,
             install_status: None,
+            venv_checks: Vec::new(),
             packages_install: false,
             packages_open: false,
             packages_input: String::new(),
@@ -1157,6 +1169,10 @@ impl App {
 
     /// Adopt the `.venv` of the project containing `dir`, if there is one.
     ///
+    /// Finding the environment is only filesystem work, so it happens here; whether it can host a
+    /// kernel is probed on a worker thread and applied by [`Self::poll_project_checks`], because
+    /// starting a cold interpreter on the UI thread would freeze the window.
+    ///
     /// A project venv without `ipykernel` is still remembered as the install target, so the button
     /// in the error output can put a package there, but it is not selected as the kernel.
     fn adopt_project_venv(&mut self, dir: &Path) -> bool {
@@ -1164,27 +1180,83 @@ impl App {
             return false;
         };
         let spec = discovery::project_kernel_spec(&venv);
-        let ready = discovery::python_has_ipykernel(&discovery::venv_python(&venv));
         if !self.specs.iter().any(|known| known.name == spec.name) {
             self.project_specs.push(spec.clone());
             self.specs.push(spec.clone());
         }
-        let tab = self.active_tab;
-        if let Some(session) = self.sessions.get_mut(tab) {
+        let Some(notebook) = self.sessions.get(self.active_tab).map(|session| session.notebook.id())
+        else {
+            return true;
+        };
+        if let Some(session) = self.sessions.get_mut(self.active_tab) {
             session.project_venv = Some(venv.clone());
-            if ready {
-                session.spec_name = Some(spec.name.clone());
+        }
+
+        let python = discovery::venv_python(&venv);
+        let checked = venv.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("venv-check".into())
+            .spawn(move || {
+                let ready = discovery::python_has_ipykernel(&python);
+                let _ = tx.send(VenvCheck {
+                    notebook,
+                    venv: checked,
+                    ready,
+                });
+            });
+        match spawned {
+            Ok(_) => self.venv_checks.push(rx),
+            Err(error) => {
+                self.status = format!("Could not check {}: {error}", venv.display());
+                return true;
             }
         }
-        self.status = if ready {
-            format!("Using the project environment {}", venv.display())
-        } else {
-            format!(
-                "{} has no ipykernel; Kernel → Install Python Packages… installs into it",
-                venv.display()
-            )
-        };
+        self.status = format!("Checking the project environment {}", venv.display());
         true
+    }
+
+    /// Apply the results of finished project-environment probes.
+    fn poll_project_checks(&mut self) {
+        let mut finished = Vec::new();
+        let mut index = 0;
+        while index < self.venv_checks.len() {
+            match self.venv_checks[index].try_recv() {
+                Ok(check) => {
+                    finished.push(check);
+                    self.venv_checks.remove(index);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => index += 1,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.venv_checks.remove(index);
+                }
+            }
+        }
+        for check in finished {
+            let Some(index) = self.index_of_notebook(check.notebook) else {
+                continue;
+            };
+            // The notebook may have moved on to another environment while the probe ran.
+            if self.sessions[index].project_venv.as_deref() != Some(check.venv.as_path()) {
+                continue;
+            }
+            let active = index == self.active_tab;
+            if check.ready {
+                let spec = discovery::project_kernel_spec(&check.venv);
+                if let Some(session) = self.sessions.get_mut(index) {
+                    session.spec_name = Some(spec.name);
+                }
+                if active {
+                    self.status =
+                        format!("Using the project environment {}", check.venv.display());
+                }
+            } else if active {
+                self.status = format!(
+                    "{} has no ipykernel; Kernel → Install Python Packages… installs into it",
+                    check.venv.display()
+                );
+            }
+        }
     }
 
     /// The interpreter packages go into: the notebook's project venv, else CellCraft's.
@@ -1859,6 +1931,7 @@ impl eframe::App for App {
         self.poll_saver();
         self.poll_discovery();
         self.poll_install();
+        self.poll_project_checks();
         self.poll_dialog(ctx);
         self.check_stalled_cells(ctx);
 
