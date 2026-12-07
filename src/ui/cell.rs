@@ -1,8 +1,11 @@
-//! One notebook cell: gutter, header controls, editor or preview, and outputs.
+//! One notebook cell, laid out the way Colab lays it out: a left gutter holding the run button and
+//! the execution count, then the source (code editor, rendered Markdown or raw text) and outputs.
+//!
+//! The cell's own controls live in a slim row above the source rather than in a menu bar, so the
+//! notebook reads as a document and every action is still one click away.
 
 use egui::{
-    Align, Align2, Frame, Id, Layout, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, Ui,
-    pos2, vec2,
+    Align, Color32, Frame, Layout, Margin, Rect, Response, RichText, Stroke, Ui, vec2,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
@@ -12,6 +15,9 @@ use crate::extensions::Action;
 
 use super::theme::Tokens;
 use super::{editor, icons, output};
+
+/// Width of the gutter left of every cell. The workspace's insert strips line up with it.
+pub const GUTTER: f32 = 52.0;
 
 /// Everything the cell renderer needs from the session.
 pub struct CellParams<'a> {
@@ -63,48 +69,68 @@ pub fn cell_ui(
 ) -> CellUi {
     let mut out = CellUi::default();
     ui.horizontal_top(|ui| {
-        let gutter = gutter(ui, cell, params);
-        if gutter.clicked() {
-            out.clicked = true;
-        }
+        gutter(ui, cell, params, &mut out);
 
         let border = if params.active {
             Stroke::new(1.5, params.tokens.accent)
         } else {
             Stroke::new(1.0, params.tokens.outline_variant)
         };
-        let fill = if params.active {
+        // Code is a surface of its own; Markdown is part of the page, the way Colab draws it.
+        let fill = if !cell.is_code() {
+            Color32::TRANSPARENT
+        } else if params.active {
             params.tokens.surface_low
         } else {
             params.tokens.surface_lowest
         };
-        let inner = Frame::new()
-            .fill(fill)
-            .stroke(border)
-            .corner_radius(6)
-            .inner_margin(Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                // The frame sits inside `ui.horizontal_top`, and a child `Ui` inherits its
-                // parent's layout: without this vertical scope the header and the editor would be
-                // laid out side by side, leaving the editor only a few pixels wide.
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    header(ui, cell, params, &mut out);
-                    if params.stalled {
-                        stalled_notice(ui, cell.id, params, &mut out);
-                    }
-                    ui.add_space(2.0);
-                    body(ui, cell, params, cache, &mut out);
-                    outputs_section(ui, cell, params, cache, &mut out);
-                });
+        let frame = if cell.is_code() || params.editing {
+            Frame::new()
+                .fill(fill)
+                .stroke(border)
+                .corner_radius(6)
+                .inner_margin(Margin::symmetric(10, 6))
+        } else {
+            Frame::new()
+                .fill(fill)
+                .inner_margin(Margin::symmetric(2, 2))
+        };
+
+        let inner = frame.show(ui, |ui| {
+            // The frame sits inside `ui.horizontal_top`, and a child `Ui` inherits its parent's
+            // layout: without this vertical scope the toolbar and the editor would be laid out
+            // side by side, leaving the editor only a few pixels wide.
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                toolbar_row(ui, cell, params, &mut out);
+                if params.stalled {
+                    stalled_notice(ui, cell.id, params, &mut out);
+                }
+                body(ui, cell, params, cache, &mut out);
+                outputs_section(ui, cell, params, cache, &mut out);
             });
+        });
 
         out.rect = inner.response.rect.expand2(vec2(2.0, 2.0));
-        let background = inner.response.interact(Sense::click());
-        if background.clicked() && !out.editor_focused {
+        // Select the cell when its background is clicked, without registering an interactive
+        // widget for the frame: an `interact()` added after the content would be on top of the
+        // editor and of every button in the cell, and would swallow their clicks.
+        let (clicked, double_clicked) = ui.ctx().input(|input| {
+            (
+                input.pointer.primary_clicked(),
+                input
+                    .pointer
+                    .button_double_clicked(egui::PointerButton::Primary),
+            )
+        });
+        let over_cell = ui
+            .ctx()
+            .pointer_interact_pos()
+            .is_some_and(|pos| inner.response.rect.contains(pos));
+        if over_cell && clicked && !out.editor_focused {
             out.clicked = true;
         }
-        if background.double_clicked() && cell.kind != CellKind::Code {
+        if over_cell && double_clicked && cell.kind != CellKind::Code {
             out.edit_requested = true;
         }
     });
@@ -131,104 +157,84 @@ fn stalled_notice(ui: &mut Ui, cell: CellId, params: &CellParams<'_>, out: &mut 
     });
 }
 
-fn gutter(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(50.0, 24.0), Sense::click());
-    if !cell.is_code() {
-        return response;
-    }
-    let (label, color) = if params.state.is_active() {
-        ("In [*]:".to_owned(), params.tokens.accent)
-    } else if let Some(count) = cell.execution_count {
-        (format!("In [{count}]:"), params.tokens.text_dim)
-    } else {
-        ("In [ ]:".to_owned(), params.tokens.text_dim)
-    };
-    ui.painter().text(
-        pos2(rect.right() - 8.0, rect.top() + 5.0),
-        Align2::RIGHT_TOP,
-        label,
-        egui::FontId::monospace(11.0),
-        color,
-    );
-    if params.state == ExecState::Error {
-        ui.painter().circle_filled(
-            Pos2::new(rect.left() + 8.0, rect.top() + 10.0),
-            3.0,
-            params.tokens.error,
-        );
-    }
-    response
+/// Left of every cell: the run button for code, and the execution count (`[ ]`, `[3]`, `[*]`).
+fn gutter(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>, out: &mut CellUi) {
+    let tokens = params.tokens;
+    ui.vertical(|ui| {
+        ui.set_width(GUTTER);
+        if cell.is_code()
+            && icons::button(ui, "play", "Run cell (Ctrl+Enter)", &tokens, false, true).clicked()
+        {
+            // Cell actions work on the selected cell, so select this one first.
+            out.clicked = true;
+            out.actions.push(Action::RunCell);
+        }
+        let (label, color) = if params.state.is_active() {
+            ("[*]".to_owned(), tokens.accent)
+        } else if let Some(count) = cell.execution_count {
+            (format!("[{count}]"), tokens.text_dim)
+        } else {
+            ("[ ]".to_owned(), tokens.text_dim)
+        };
+        ui.label(RichText::new(label).size(11.0).monospace().color(color));
+    });
 }
 
-fn header(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>, out: &mut CellUi) {
+/// The cell's own controls: convert, move, collapse outputs and delete.
+fn toolbar_row(ui: &mut Ui, cell: &Cell, params: &CellParams<'_>, out: &mut CellUi) {
     let tokens = &params.tokens;
     ui.horizontal(|ui| {
-        let mut kind = cell.kind;
-        egui::ComboBox::from_id_salt(Id::new(("cell-kind", cell.id)))
-            .selected_text(RichText::new(cell.kind.label()).size(11.5))
-            .width(92.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut kind, CellKind::Code, "Code");
-                ui.selectable_value(&mut kind, CellKind::Markdown, "Markdown");
-                ui.selectable_value(&mut kind, CellKind::Raw, "Raw");
-            });
-        if kind != cell.kind {
-            out.actions.push(match kind {
-                CellKind::Code => Action::ToCode,
-                CellKind::Markdown => Action::ToMarkdown,
-                CellKind::Raw => Action::ToRaw,
-            });
-        }
-        if cell.is_code() && !cell.outputs.is_empty() {
-            let count = cell.outputs.len();
-            if icons::button(
-                ui,
-                if params.collapsed {
-                    "chevron-up"
-                } else {
-                    "chevron-down"
-                },
-                if params.collapsed {
-                    "Expand outputs (O)"
-                } else {
-                    "Collapse outputs (O)"
-                },
-                tokens,
-                false,
-                false,
-            )
-            .clicked()
-            {
-                out.actions.push(Action::ToggleCellOutput);
-            }
-            ui.label(
-                RichText::new(format!("{count} output{}", if count == 1 { "" } else { "s" }))
-                    .size(11.0)
-                    .color(tokens.text_dim),
-            );
-        }
-
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Every one of these actions applies to the selected cell, so using a cell's own
+            // control selects that cell before the action runs.
             if icons::button(ui, "trash", "Delete cell (DD)", tokens, false, false).clicked() {
+                out.clicked = true;
                 out.actions.push(Action::DeleteCell);
             }
             if icons::button(ui, "chevron-down", "Move down (J)", tokens, false, false).clicked() {
+                out.clicked = true;
                 out.actions.push(Action::MoveCellDown);
             }
             if icons::button(ui, "chevron-up", "Move up (K)", tokens, false, false).clicked() {
+                out.clicked = true;
                 out.actions.push(Action::MoveCellUp);
             }
-            if icons::button(
-                ui,
-                "play",
-                "Run cell (Ctrl+Enter)",
-                tokens,
-                false,
-                true,
-            )
-            .clicked()
+            if cell.is_code() {
+                if icons::button(ui, "markdown", "Convert to text (M)", tokens, false, false)
+                    .clicked()
+                {
+                    out.clicked = true;
+                    out.actions.push(Action::ToMarkdown);
+                }
+            } else if icons::button(ui, "code", "Convert to code (Y)", tokens, false, false).clicked()
             {
-                out.actions.push(Action::RunCell);
+                out.clicked = true;
+                out.actions.push(Action::ToCode);
+            }
+            if !cell.outputs.is_empty() {
+                if icons::button(
+                    ui,
+                    "dots",
+                    if params.collapsed {
+                        "Expand outputs (O)"
+                    } else {
+                        "Collapse outputs (O)"
+                    },
+                    tokens,
+                    false,
+                    false,
+                )
+                .clicked()
+                {
+                    out.clicked = true;
+                    out.actions.push(Action::ToggleCellOutput);
+                }
+                let count = cell.outputs.len();
+                ui.label(
+                    RichText::new(format!("{count} output{}", if count == 1 { "" } else { "s" }))
+                        .size(11.0)
+                        .color(tokens.text_dim),
+                );
             }
         });
     });
@@ -250,7 +256,13 @@ fn body(
                 params.language,
                 params.font_size,
                 &params.tokens,
+                "Enter code",
             );
+            // Clicking into the source puts the cell in edit mode, the way Colab does, so Escape
+            // and the status bar follow the cursor.
+            if response.clicked() {
+                out.edit_requested = true;
+            }
             finish_editor(response, params, out);
         }
         CellKind::Markdown => {
@@ -262,15 +274,25 @@ fn body(
                     "markdown",
                     params.font_size,
                     &params.tokens,
+                    "Enter text",
                 );
                 finish_editor(response, params, out);
             } else if cell.source.trim().is_empty() {
-                ui.label(
-                    RichText::new("Double-click to edit Markdown…")
-                        .size(12.0)
-                        .italics()
-                        .color(params.tokens.text_dim),
+                let hint = ui.add(
+                    egui::Label::new(
+                        RichText::new("Double-click to add text…")
+                            .size(12.5)
+                            .italics()
+                            .color(params.tokens.text_dim),
+                    )
+                    .selectable(false),
                 );
+                if hint.clicked() {
+                    out.clicked = true;
+                }
+                if hint.double_clicked() {
+                    out.edit_requested = true;
+                }
             } else {
                 let width = ui.available_width();
                 let response = CommonMarkViewer::new()
@@ -294,15 +316,25 @@ fn body(
                     "txt",
                     params.font_size,
                     &params.tokens,
+                    "Enter raw text",
                 );
                 finish_editor(response, params, out);
             } else if cell.source.trim().is_empty() {
-                ui.label(
-                    RichText::new("Double-click to edit raw text…")
-                        .size(12.0)
-                        .italics()
-                        .color(params.tokens.text_dim),
+                let hint = ui.add(
+                    egui::Label::new(
+                        RichText::new("Double-click to add raw text…")
+                            .size(12.5)
+                            .italics()
+                            .color(params.tokens.text_dim),
+                    )
+                    .selectable(false),
                 );
+                if hint.clicked() {
+                    out.clicked = true;
+                }
+                if hint.double_clicked() {
+                    out.edit_requested = true;
+                }
             } else {
                 let label = ui.add(
                     egui::Label::new(

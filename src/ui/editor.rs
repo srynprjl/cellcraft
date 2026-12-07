@@ -12,7 +12,8 @@ pub fn editor_id(cell: crate::core::cell::CellId) -> Id {
     Id::new(("cellcraft-editor", cell))
 }
 
-/// Draw a syntax-highlighted multiline editor.
+/// Draw a syntax-highlighted multiline editor. `hint` is shown while the editor is empty, the way
+/// Colab prompts for code or text.
 ///
 /// The highlighter runs inside the layouter, which egui only calls when the text, wrap width or
 /// style actually changed, so typing does not re-highlight the whole notebook every frame.
@@ -23,6 +24,7 @@ pub fn code_edit(
     language: &str,
     font_size: f32,
     tokens: &Tokens,
+    hint: &str,
 ) -> egui::Response {
     let code_theme = if tokens.dark {
         CodeTheme::dark(font_size)
@@ -41,6 +43,7 @@ pub fn code_edit(
             .font(FontId::monospace(font_size))
             .desired_rows(1)
             .desired_width(f32::INFINITY)
+            .hint_text(egui::RichText::new(hint).size(font_size * 0.95).weak())
             .frame(egui::Frame::new())
             .layouter(&mut layouter),
     )

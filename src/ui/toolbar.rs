@@ -50,6 +50,22 @@ pub fn toolbar(
             actions.push(Action::RunAll);
         }
         ui.separator();
+        // Colab puts the two cell buttons in the toolbar as well as between the cells.
+        if ui
+            .add(egui::Button::new(RichText::new("+ Code").size(12.0)).small())
+            .on_hover_text("Insert a code cell below (B)")
+            .clicked()
+        {
+            actions.push(Action::InsertBelow);
+        }
+        if ui
+            .add(egui::Button::new(RichText::new("+ Text").size(12.0)).small())
+            .on_hover_text("Insert a text cell below")
+            .clicked()
+        {
+            actions.push(Action::InsertTextBelow);
+        }
+        ui.separator();
         if icons::button(ui, "stop", "Interrupt kernel", tokens, false, false).clicked() {
             actions.push(Action::InterruptKernel);
         }

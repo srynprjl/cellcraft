@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{Align, Context, Key, KeyboardShortcut, Layout, Modifiers, RichText, Ui};
+use egui::{Align, Context, Key, KeyboardShortcut, Layout, Modifiers, Response, RichText, Sense, Ui};
 use egui_commonmark::CommonMarkCache;
 
 use crate::core::cell::CellId;
@@ -193,9 +193,14 @@ pub fn cell_list(
                     .size(13.0)
                     .color(tokens.text_dim),
             );
-            if ui.button("Add a code cell").clicked() {
-                out.actions.push(Action::InsertBelow);
-            }
+            ui.horizontal(|ui| {
+                if ui.button("+ Code").clicked() {
+                    out.actions.push(Action::InsertBelow);
+                }
+                if ui.button("+ Text").clicked() {
+                    out.actions.push(Action::InsertTextBelow);
+                }
+            });
         });
         return out;
     }
@@ -248,6 +253,11 @@ pub fn cell_list(
             scrolled = true;
             ui.scroll_to_rect(result.rect, Some(Align::Center));
         }
+        // Colab's insert row: appears between cells under the pointer, always after the last one.
+        if let Some(action) = insert_strip(ui, tokens) {
+            select = Some(id);
+            out.actions.push(action);
+        }
     }
 
     if consumed_focus {
@@ -263,15 +273,61 @@ pub fn cell_list(
         session.active = Some(id);
         session.mode = EditMode::Edit;
         session.pending_focus = Some(id);
-    } else if session.mode == EditMode::Edit && session.pending_focus.is_none() {
+    } else {
         let focused = ui.ctx().memory(|memory| memory.focused());
-        let editor = session.active.map(editor::editor_id);
-        if focused != editor {
-            session.end_edit();
+        let editor_id = session.active.map(editor::editor_id);
+        if session.mode == EditMode::Edit && session.pending_focus.is_none() {
+            if focused != editor_id {
+                session.end_edit();
+            }
+        } else if session.mode == EditMode::Command {
+            // Leaving edit mode has to take the keyboard focus away from the editor too, or the
+            // letters meant for command shortcuts would be typed into the cell instead.
+            if let (Some(editor), Some(focused)) = (editor_id, focused) {
+                if focused == editor {
+                    ui.ctx()
+                        .memory_mut(|memory| memory.surrender_focus(editor));
+                }
+            }
         }
     }
 
     out
+}
+
+/// The "+ Code" / "+ Text" buttons that add a cell below `above`. Returns the action to run, so the
+/// caller can select `above` first and have the new cell land in the gap the user pointed at.
+fn insert_strip(ui: &mut Ui, tokens: &Tokens) -> Option<Action> {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 18.0),
+        Sense::hover(),
+    );
+    if !response.hovered() {
+        return None;
+    }
+    let mut action = None;
+    let mut strip = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    strip.add_space(cell::GUTTER);
+    if insert_button(&mut strip, "+ Code", tokens).clicked() {
+        action = Some(Action::InsertBelow);
+    }
+    if insert_button(&mut strip, "+ Text", tokens).clicked() {
+        action = Some(Action::InsertTextBelow);
+    }
+    action
+}
+
+fn insert_button(ui: &mut Ui, label: &str, tokens: &Tokens) -> Response {
+    let response = ui.add(
+        egui::Button::new(RichText::new(label).size(11.5).color(tokens.text_dim))
+            .frame(false)
+            .small(),
+    );
+    response.on_hover_text(format!("Insert a {} cell here", label.trim_start_matches("+ ")))
 }
 
 /// Global and notebook keyboard shortcuts.

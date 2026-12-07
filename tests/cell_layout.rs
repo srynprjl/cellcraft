@@ -58,3 +58,100 @@ fn the_code_editor_spans_the_cell_width() {
         response.rect.height()
     );
 }
+
+fn frame(
+    ctx: &egui::Context,
+    session: &mut NotebookSession,
+    tokens: &cellcraft::ui::theme::Tokens,
+    cache: &mut CommonMarkCache,
+    events: Vec<egui::Event>,
+) {
+    let mut input = input();
+    input.events = events;
+    let mut output = ctx.run_ui(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            workspace::cell_list(
+                ui,
+                session,
+                tokens,
+                13.0,
+                &std::collections::HashSet::new(),
+                cache,
+            );
+        });
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn clicking_a_code_cell_edits_it() {
+    use cellcraft::core::session::EditMode;
+
+    let ctx = egui::Context::default();
+    let tokens = theme::install(&ctx, true);
+    let mut notebook = Notebook::new(1);
+    notebook.cells_mut().clear();
+    let cell = notebook.insert(CellKind::Code, 0);
+    notebook.cell_mut(0).expect("cell").source = "print(1)".to_owned();
+    let mut session = NotebookSession::new(notebook);
+    let mut cache = CommonMarkCache::default();
+
+    frame(&ctx, &mut session, &tokens, &mut cache, Vec::new());
+    frame(&ctx, &mut session, &tokens, &mut cache, Vec::new());
+    let rect = ctx
+        .read_response(editor::editor_id(cell))
+        .expect("the editor was drawn")
+        .rect;
+    let pos = rect.center();
+    frame(
+        &ctx,
+        &mut session,
+        &tokens,
+        &mut cache,
+        vec![egui::Event::PointerMoved(pos)],
+    );
+    frame(
+        &ctx,
+        &mut session,
+        &tokens,
+        &mut cache,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    frame(
+        &ctx,
+        &mut session,
+        &tokens,
+        &mut cache,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert_eq!(session.mode, EditMode::Edit, "clicking the source enters edit mode");
+    assert_eq!(session.active, Some(cell));
+
+    frame(
+        &ctx,
+        &mut session,
+        &tokens,
+        &mut cache,
+        vec![egui::Event::Text("x".to_owned())],
+    );
+    let source = session
+        .notebook
+        .cell_by_id(cell)
+        .expect("cell")
+        .source
+        .clone();
+    assert!(source.contains('x'), "typed text reached the cell: {source:?}");
+}

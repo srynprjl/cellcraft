@@ -915,11 +915,16 @@ impl App {
             A::RunCellAndAdvance => self.run_selected(RunMode::Advance),
             A::RunCellAndInsertBelow => self.run_selected(RunMode::InsertBelow),
             A::RunAll => self.run_all(),
-            A::InsertAbove | A::InsertBelow => {
+            A::InsertAbove | A::InsertBelow | A::InsertTextBelow => {
                 if let Some(session) = self.sessions.get_mut(tab) {
                     let index = session.active_index().unwrap_or(0);
                     let at = if action == A::InsertAbove { index } else { index + 1 };
-                    let id = session.notebook.insert(CellKind::Code, at);
+                    let kind = if action == A::InsertTextBelow {
+                        CellKind::Markdown
+                    } else {
+                        CellKind::Code
+                    };
+                    let id = session.notebook.insert(kind, at);
                     session.select_id(id);
                     session.begin_edit();
                 }
@@ -1651,14 +1656,19 @@ impl eframe::App for App {
         self.check_stalled_cells(ctx);
 
         // Keyboard first: selection and run changes should be visible in this same frame.
-        let editor_focused = self
-            .sessions
-            .get(self.active_tab)
-            .and_then(|session| session.active)
-            .map(|id| {
-                ctx.memory(|memory| memory.focused()) == Some(ui::editor::editor_id(id))
+        // Any cell editor with the keyboard focus counts, not only the selected cell's: a click that
+        // moves the selection lands one frame after the focus moves, and in that window the
+        // single-letter command shortcuts would otherwise eat what the user is typing.
+        let focused = ctx.memory(|memory| memory.focused());
+        let editor_focused = self.sessions.get(self.active_tab).is_some_and(|session| {
+            focused.is_some_and(|id| {
+                session
+                    .notebook
+                    .cells()
+                    .iter()
+                    .any(|cell| ui::editor::editor_id(cell.id) == id)
             })
-            .unwrap_or(false);
+        });
         if let Some(session) = self.sessions.get_mut(self.active_tab) {
             let actions =
                 ui::workspace::shortcut(ctx, session, &mut self.last_d, editor_focused);

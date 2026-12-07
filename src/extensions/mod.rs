@@ -32,6 +32,8 @@ pub enum Action {
     RunAll,
     InsertAbove,
     InsertBelow,
+    /// Insert a Markdown cell below the active one, ready to type into.
+    InsertTextBelow,
     DeleteCell,
     ToCode,
     ToMarkdown,
@@ -204,6 +206,13 @@ fn standard_commands() -> Vec<Command> {
             ..command("cell.insert_above", "Insert Cell Above", "A", S::Cell, A::InsertAbove)
         },
         command("cell.insert_below", "Insert Cell Below", "B", S::Cell, A::InsertBelow),
+        command(
+            "cell.insert_text_below",
+            "Insert Text Cell Below",
+            "",
+            S::Cell,
+            A::InsertTextBelow,
+        ),
         command("cell.delete", "Delete Cell", "DD", S::Cell, A::DeleteCell),
         Command {
             separator_before: true,
